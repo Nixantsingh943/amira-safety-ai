@@ -10,7 +10,7 @@
 
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+  <script src="https://cdn.socket.io/4.8.4/socket.io.min.js" crossorigin="anonymous"></script>
 
   <style>
     :root {
@@ -844,7 +844,7 @@
           <span id="statSpeed" class="stat-val">0 km/h</span>
         </div>
         <div class="stat-chip">
-          <span class="stat-label">Heartbeat</span>
+          <span class="stat-label">Elapsed Time</span>
           <span id="statHeartbeat" class="stat-val">--</span>
         </div>
       </div>
@@ -951,6 +951,7 @@
         : PRODUCTION_API_URL);
 
     let shareToken = urlParams.get('token');
+    let initialSosId = urlParams.get('sosId');
 
     const el = {
       stateBadge: document.getElementById('stateBadge'),
@@ -1006,7 +1007,7 @@
     });
 
     // ── Map Setup ──
-    const map = L.map('map', { zoomControl: false }).setView([28.6139, 77.209], 12);
+    const map = L.map('map', { zoomControl: false }).setView([28.596944, 77.201444], 12);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap contributors',
       maxZoom: 19,
@@ -1026,6 +1027,7 @@
     let activeSosId = null;
     let lastTimestamp = null;
     let evidencePoller = null;
+    let tracePoller = null;
     let socket = null;
     const seenTraceIds = new Set();
 
@@ -1171,6 +1173,59 @@
       }
     }
 
+    function hydrateTelemetryFromIncidentData(data) {
+      if (!data) return;
+      if (data.sosId) {
+        activeSosId = data.sosId;
+      }
+
+      const traceList = Array.isArray(data.trace) ? data.trace : [];
+      const triageStep = traceList.find((s) => s.toolName === 'evaluate_kinematics_and_environment');
+      const poiStep = traceList.find((s) => s.toolName === 'lookup_nearest_safe_havens');
+
+      const lat =
+        poiStep?.toolInput?.latitude ??
+        data.dispatchOutcome?.nearestSafeHavens?.[0]?.lat;
+      const lng =
+        poiStep?.toolInput?.longitude ??
+        data.dispatchOutcome?.nearestSafeHavens?.[0]?.lng;
+
+      if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+        const lastKnown = trailCoords[trailCoords.length - 1];
+        if (!lastKnown || Math.abs(lastKnown[0] - Number(lat)) > 1e-6 || Math.abs(lastKnown[1] - Number(lng)) > 1e-6) {
+          updateTelemetry({
+            lat: Number(lat),
+            lng: Number(lng),
+            speed: triageStep?.toolInput?.speedMs ?? 0,
+            heading: 52,
+            accuracy: 12,
+            batteryPct: triageStep?.toolInput?.batteryPct ?? triageStep?.toolOutput?.batteryPct ?? null,
+            timestamp: triageStep?.timestamp || Date.now(),
+          });
+        } else {
+          lastTimestamp = Date.now();
+          renderHeartbeatAge();
+        }
+      }
+
+      if (data.isSimulation || String(data.sosId || '').startsWith('sim_')) {
+        el.stateBadge.textContent = '● SANDBOX SOS';
+        el.stateBadge.className = 'sos-badge';
+        el.userName.textContent = 'Tanmay Thakur';
+        el.btnCallUser.href = 'tel:+916307724525';
+        el.btnCallUser.setAttribute('aria-disabled', 'false');
+      } else if (data.phase) {
+        el.stateBadge.textContent = data.triggerSource === 'SAFE_WALK_ANOMALY' ? '● SAFE WALK' : '● ACTIVE SOS';
+        el.stateBadge.className = `sos-badge ${data.triggerSource === 'SAFE_WALK_ANOMALY' ? 'safewalk' : ''}`;
+      }
+
+      if (triageStep?.inputSummary) {
+        el.reasonLine.textContent = triageStep.inputSummary;
+      } else if (data.riskAssessment?.summary) {
+        el.reasonLine.textContent = data.riskAssessment.summary;
+      }
+    }
+
     async function fetchInitialTrace(sosId) {
       if (!sosId || !shareToken) return;
       try {
@@ -1183,9 +1238,23 @@
         if (Array.isArray(data.trace)) {
           data.trace.forEach((s) => renderTraceStep(s));
         }
+        hydrateTelemetryFromIncidentData(data);
       } catch {
-        // Socket.io will hydrate
+        // Socket.io or next REST poll will hydrate
       }
+    }
+
+    function startRestPolling(sosId) {
+      if (!sosId || !shareToken) return;
+      activeSosId = sosId;
+      startEvidencePolling(sosId);
+      void fetchInitialTrace(sosId);
+      if (tracePoller) return;
+      tracePoller = setInterval(() => {
+        if (!socket || !socket.connected) {
+          void fetchInitialTrace(activeSosId);
+        }
+      }, 5000);
     }
 
     // ── Forensic Audio & Transcript Polling ──
@@ -1264,12 +1333,52 @@
     }
 
     function startEvidencePolling(sosId) {
-      if (!sosId || activeSosId === sosId) return;
+      if (!sosId) return;
+      const isNewIncident = activeSosId !== sosId;
       activeSosId = sosId;
-      void pollForensics();
-      if (!evidencePoller) {
+      if (isNewIncident || !evidencePoller) {
+        void pollForensics();
+        if (evidencePoller) clearInterval(evidencePoller);
         evidencePoller = setInterval(pollForensics, 6000);
       }
+    }
+
+    // ── Socket.IO Dynamic Loader + Fallback ──
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        script.crossOrigin = 'anonymous';
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error(`Failed to load ${src}`));
+        document.head.appendChild(script);
+      });
+    }
+
+    let socketLoaderPromise = null;
+    async function ensureSocketIoLoaded() {
+      if (typeof window.io === 'function') return true;
+      if (socketLoaderPromise) return socketLoaderPromise;
+
+      socketLoaderPromise = (async () => {
+        const candidates = [
+          `${API_BASE_URL}/socket.io/socket.io.js`,
+          'https://cdn.socket.io/4.8.4/socket.io.min.js',
+          'https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.4/socket.io.min.js',
+        ];
+        for (const src of candidates) {
+          try {
+            await loadScript(src);
+            if (typeof window.io === 'function') return true;
+          } catch {
+            // Try next script source
+          }
+        }
+        return false;
+      })();
+
+      return socketLoaderPromise;
     }
 
     // ── Connect Socket.io /track ──
@@ -1278,20 +1387,27 @@
       el.connText.textContent = label;
     }
 
-    function connectTrackingSocket(token) {
-      if (typeof io !== 'function') {
-        setConnState('disconnected', 'Socket CDN Unavailable');
-        return;
-      }
-      if (socket) {
-        socket.disconnect();
-        socket = null;
-      }
+    async function connectTrackingSocket(token, sosIdHint = null) {
       shareToken = token;
       el.sandboxOverlay.style.display = 'none';
       setConnState('', 'Connecting...');
 
-      socket = io(`${API_BASE_URL}/track`, {
+      if (sosIdHint) {
+        startRestPolling(sosIdHint);
+      }
+
+      const ioReady = await ensureSocketIoLoaded();
+      if (!ioReady || typeof window.io !== 'function') {
+        setConnState(sosIdHint ? 'connected' : 'disconnected', sosIdHint ? 'REST Polling' : 'REST Standby');
+        return;
+      }
+
+      if (socket) {
+        socket.disconnect();
+        socket = null;
+      }
+
+      socket = window.io(`${API_BASE_URL}/track`, {
         transports: ['websocket', 'polling'],
         auth: { shareToken: token },
         reconnection: true,
@@ -1301,9 +1417,11 @@
       });
 
       socket.on('connect', () => setConnState('connected', 'LIVE'));
-      socket.on('disconnect', () => setConnState('disconnected', 'Offline'));
+      socket.on('disconnect', () => setConnState(activeSosId ? 'connected' : 'disconnected', activeSosId ? 'REST Polling' : 'Offline'));
       socket.io.on('reconnect_attempt', () => setConnState('', 'Reconnecting...'));
-      socket.on('connect_error', () => setConnState('disconnected', 'Auth/Net Error'));
+      socket.on('connect_error', () => {
+        setConnState(activeSosId ? 'connected' : 'disconnected', activeSosId ? 'REST Polling' : 'Auth/Net Error');
+      });
 
       socket.on('location:snapshot', (snap) => {
         if (!snap) return;
@@ -1335,13 +1453,12 @@
         if (snap.latest) updateTelemetry(snap.latest);
         renderIncidentStateMeta(snap);
         if (snap.sosId) {
-          startEvidencePolling(snap.sosId);
-          void fetchInitialTrace(snap.sosId);
+          startRestPolling(snap.sosId);
         }
       });
 
       socket.on('location:update', (pt) => {
-        if (pt.sosId && !activeSosId) startEvidencePolling(pt.sosId);
+        if (pt.sosId && !activeSosId) startRestPolling(pt.sosId);
         updateTelemetry(pt);
       });
 
@@ -1362,6 +1479,7 @@
 
     // ── Judge Sandbox Trigger ──
     async function triggerSandboxSimulation(scenario = 'forced_sms_failure') {
+      el.sandboxOverlay.style.display = 'none';
       el.headerSimBtn.disabled = true;
       el.sandboxRunBtn.disabled = true;
       el.headerSimBtn.textContent = '⏳ Simulating...';
@@ -1381,18 +1499,29 @@
         el.traceCountPill.textContent = '0';
         trailCoords.length = 0;
         activeSosId = null;
+        if (evidencePoller) {
+          clearInterval(evidencePoller);
+          evidencePoller = null;
+        }
+        if (tracePoller) {
+          clearInterval(tracePoller);
+          tracePoller = null;
+        }
 
         const nextUrl = new URL(window.location.href);
         nextUrl.searchParams.set('token', data.shareToken);
+        if (data.sosId) nextUrl.searchParams.set('sosId', data.sosId);
         window.history.replaceState({}, '', nextUrl.toString());
 
         if (Array.isArray(data.trace)) {
           data.trace.forEach((s) => renderTraceStep(s));
         }
         renderIncidentStateMeta(data);
-        connectTrackingSocket(data.shareToken);
+        hydrateTelemetryFromIncidentData(data);
+        await connectTrackingSocket(data.shareToken, data.sosId);
         switchTab('trace');
       } catch (err) {
+        if (!shareToken) el.sandboxOverlay.style.display = 'flex';
         alert(`Sandbox simulation error: ${err.message}`);
       } finally {
         el.headerSimBtn.disabled = false;
@@ -1422,7 +1551,8 @@
     });
 
     if (shareToken) {
-      connectTrackingSocket(shareToken);
+      el.sandboxOverlay.style.display = 'none';
+      void connectTrackingSocket(shareToken, initialSosId);
     } else {
       el.sandboxOverlay.style.display = 'flex';
     }

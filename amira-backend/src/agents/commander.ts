@@ -208,8 +208,8 @@ export async function runJudgeSimulation(options: {
   const sosId = `sim_${crypto.randomUUID().slice(0, 10)}`;
   const shareToken = crypto.randomBytes(20).toString('hex');
   const now = Date.now();
-  const baseLat = options.latitude ?? 28.6139;
-  const baseLng = options.longitude ?? 77.209;
+  const baseLat = options.latitude ?? 28.596944;
+  const baseLng = options.longitude ?? 77.201444;
 
   const initialTrail = [
     { lat: baseLat - 0.0012, lng: baseLng - 0.0011, speed: 1.3, heading: 42, batteryPct: 18, timestamp: now - 45_000 },
@@ -228,8 +228,8 @@ export async function runJudgeSimulation(options: {
     sosId,
     uid: 'judge_sandbox_user',
     shareToken,
-    userName: 'AMIRA (Judge Demo)',
-    userPhone: '+919800000000',
+    userName: 'Tanmay Thakur',
+    userPhone: '+916307724525',
     reason,
     triggerSource:
       scenario === 'safe_walk_anomaly'
@@ -252,8 +252,8 @@ export async function runJudgeSimulation(options: {
       timestamp: now,
     },
     guardians: [
-      { name: 'Mom (Sandbox)', phone: '+919800000001' },
-      { name: 'Sister (Sandbox)', phone: '+919800000002' },
+      { name: 'Mom (Sandbox)', phone: '+916307724525' },
+      { name: 'Sister (Sandbox)', phone: '+916307724525' },
     ],
     initialTrail,
     simulation: {
