@@ -1,0 +1,1432 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0A0D14" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <title>AMIRA • Guardian Command &amp; Live Agent Trace</title>
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+
+  <style>
+    :root {
+      --bg: #0A0D14;
+      --bg-elevated: #0e131e;
+      --surface: #111827;
+      --surface-2: #1a2234;
+      --surface-glass: rgba(17, 24, 39, 0.82);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f8fafc;
+      --text-dim: #94a3b8;
+      --text-muted: #64748b;
+      --danger: #ef4444;
+      --danger-deep: rgba(239, 68, 68, 0.16);
+      --danger-glow: rgba(239, 68, 68, 0.28);
+      --safe: #10b981;
+      --safe-deep: rgba(16, 185, 129, 0.16);
+      --warn: #F59E0B;
+      --warn-deep: rgba(245, 158, 11, 0.16);
+      --brand: #06B6D4;
+      --brand-indigo: #F59E0B;
+      --brand-deep: rgba(6, 182, 212, 0.16);
+      --info: #06B6D4;
+    }
+
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      width: 100%;
+    }
+
+    /* ── Floating Glass Telemetry Header ── */
+    .telemetry-header {
+      background: var(--surface-glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .sos-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      background: var(--danger-deep);
+      color: var(--danger);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      box-shadow: 0 0 16px var(--danger-glow);
+      white-space: nowrap;
+    }
+
+    .sos-badge.safewalk {
+      background: rgba(245, 158, 11, 0.16);
+      color: #FBBF24;
+      border-color: rgba(245, 158, 11, 0.45);
+      box-shadow: none;
+    }
+
+    .sos-badge.standby {
+      background: var(--surface);
+      color: var(--text-dim);
+      border-color: var(--border-strong);
+      box-shadow: none;
+    }
+
+    .user-meta {
+      min-width: 0;
+    }
+
+    .user-name {
+      font-size: 15px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .reason-line {
+      font-size: 12px;
+      color: var(--text-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sim-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid rgba(6, 182, 212, 0.5);
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.22), rgba(245, 158, 11, 0.20));
+      color: #e0f2fe;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      white-space: nowrap;
+      box-shadow: 0 4px 14px rgba(6, 182, 212, 0.2);
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+
+    .sim-btn:hover {
+      filter: brightness(1.15);
+      transform: translateY(-1px);
+    }
+
+    .sim-btn:disabled {
+      opacity: 0.55;
+      cursor: wait;
+      transform: none;
+    }
+
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .conn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warn);
+    }
+
+    .conn-pill.connected .conn-dot {
+      background: var(--safe);
+      box-shadow: 0 0 8px var(--safe);
+    }
+
+    .conn-pill.disconnected .conn-dot {
+      background: var(--danger);
+    }
+
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    .stat-chip {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .stat-label {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+    }
+
+    .stat-val {
+      font-size: 13px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stat-val.low {
+      color: var(--danger);
+    }
+
+    .stat-val.good {
+      color: var(--safe);
+    }
+
+    .stat-val.warn {
+      color: var(--warn);
+    }
+
+    /* ── Map Stage ── */
+    .map-stage {
+      position: relative;
+      flex: 1;
+      min-height: 150px;
+    }
+
+    #map {
+      height: 100%;
+      width: 100%;
+      background: #070a10;
+    }
+
+    .leaflet-tile-pane {
+      filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(90%);
+    }
+
+    .map-fab {
+      position: absolute;
+      right: 14px;
+      top: 14px;
+      z-index: 800;
+      background: var(--surface-glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 9px 13px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .sandbox-overlay {
+      position: absolute;
+      left: 14px;
+      right: 14px;
+      bottom: 14px;
+      z-index: 850;
+      background: var(--surface-glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(6, 182, 212, 0.4);
+      border-radius: 18px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 500px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    .sandbox-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .sandbox-desc {
+      font-size: 12px;
+      color: var(--text-dim);
+      line-height: 1.5;
+    }
+
+    .sandbox-controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sandbox-select {
+      flex: 1;
+      min-width: 190px;
+      min-height: 44px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .sandbox-run {
+      min-height: 44px;
+      background: var(--brand);
+      color: #0a0d14;
+      border: none;
+      border-radius: 12px;
+      padding: 9px 16px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .user-marker-wrap {
+      position: relative;
+      width: 34px;
+      height: 34px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .user-pulse {
+      position: absolute;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--danger-glow);
+      animation: radar 1.6s infinite ease-out;
+    }
+
+    .user-core {
+      position: relative;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--danger);
+      border: 3px solid #fff;
+      box-shadow: 0 0 12px rgba(239, 68, 68, 0.85);
+    }
+
+    @keyframes radar {
+      0% {
+        transform: scale(0.5);
+        opacity: 0.9;
+      }
+
+      100% {
+        transform: scale(1.7);
+        opacity: 0;
+      }
+    }
+
+    /* ── Bottom Drawer / Tabs ── */
+    .command-sheet {
+      background: var(--bg-elevated);
+      border-top: 1px solid var(--border-strong);
+      padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 55dvh;
+      transition: max-height 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .command-sheet.collapsed {
+      max-height: 120px;
+    }
+
+    .quick-actions {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    .action-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      min-height: 50px;
+      padding: 6px 4px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+
+    .action-btn:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+
+    .action-btn.emergency {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #fff;
+      box-shadow: 0 4px 16px var(--danger-glow);
+    }
+
+    .action-btn.call-user {
+      background: var(--safe-deep);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #6ee7b7;
+    }
+
+    .action-btn[aria-disabled="true"] {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+
+    .drawer-tabs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tabs-group {
+      display: flex;
+      gap: 8px;
+      flex: 1;
+    }
+
+    .tab-btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 38px;
+      padding: 7px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-dim);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .tab-btn.active {
+      background: var(--brand-deep);
+      border-color: rgba(6, 182, 212, 0.5);
+      color: #cffafe;
+    }
+
+    .trace-count-pill {
+      font-size: 10px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+    }
+
+    .collapse-btn {
+      min-height: 38px;
+      padding: 7px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-dim);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .tab-panel {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+      min-height: 0;
+      padding-bottom: 4px;
+    }
+
+    .tab-panel.active {
+      display: flex;
+    }
+
+    /* ── Forensic Panel ── */
+    .evidence-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .evidence-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .evidence-title {
+      font-size: 12px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .severity-pill {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--warn-deep);
+      color: var(--warn);
+    }
+
+    .severity-pill.HIGH,
+    .severity-pill.CRITICAL {
+      background: var(--danger-deep);
+      color: var(--danger);
+    }
+
+    .severity-pill.LOW {
+      background: var(--safe-deep);
+      color: var(--safe);
+    }
+
+    .pdf-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border-radius: 10px;
+      background: var(--brand);
+      color: #0a0d14;
+      font-size: 11px;
+      font-weight: 800;
+      text-decoration: none;
+    }
+
+    audio {
+      width: 100%;
+      height: 34px;
+    }
+
+    .transcript-box {
+      max-height: 110px;
+      overflow-y: auto;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--text-dim);
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+
+    .seg-row {
+      margin-bottom: 4px;
+      cursor: pointer;
+    }
+
+    .seg-time {
+      color: #67e8f9;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      margin-right: 6px;
+    }
+
+    mark.threat-kw {
+      background: var(--danger-deep);
+      color: #fecaca;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 700;
+    }
+
+    .hash-line {
+      font-size: 10px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ── Live Agent Trace Panel ── */
+    .trace-summary-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 9px 12px;
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .trace-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .trace-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--safe);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .trace-card.status-retrying {
+      border-left-color: var(--warn);
+    }
+
+    .trace-card.status-fallback {
+      border-left-color: var(--brand);
+    }
+
+    .trace-card.status-failed {
+      border-left-color: var(--danger);
+    }
+
+    .trace-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .trace-agent-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .agent-chip {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .tool-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #67e8f9;
+    }
+
+    .trace-meta-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .latency-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .status-badge {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 999px;
+      text-transform: uppercase;
+    }
+
+    .status-badge.ok {
+      background: var(--safe-deep);
+      color: var(--safe);
+    }
+
+    .status-badge.retrying {
+      background: var(--warn-deep);
+      color: var(--warn);
+    }
+
+    .status-badge.fallback {
+      background: var(--brand-deep);
+      color: var(--brand);
+    }
+
+    .status-badge.failed {
+      background: var(--danger-deep);
+      color: var(--danger);
+    }
+
+    .trace-decision {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.4;
+    }
+
+    .trace-input-sum {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .trace-error {
+      font-size: 11px;
+      color: #fecaca;
+      background: var(--danger-deep);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    details.trace-payload {
+      margin-top: 2px;
+    }
+
+    details.trace-payload summary {
+      font-size: 11px;
+      font-weight: 700;
+      color: #67e8f9;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    pre.json-pre {
+      margin-top: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 10px;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    @media (min-width: 900px) {
+      .telemetry-header {
+        padding: 12px 24px;
+      }
+
+      .command-sheet {
+        padding: 12px 24px 16px;
+      }
+
+      .quick-actions {
+        max-width: 680px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="app-shell">
+    <!-- Top Telemetry Header -->
+    <header class="telemetry-header">
+      <div class="header-top">
+        <div class="brand-group">
+          <span id="stateBadge" class="sos-badge standby">● STANDBY</span>
+          <div class="user-meta">
+            <div id="userName" class="user-name">AMIRA Guardian Command</div>
+            <div id="reasonLine" class="reason-line">Ready for live SOS or Judge Sandbox simulation</div>
+          </div>
+        </div>
+        <div class="header-right">
+          <button id="headerSimBtn" class="sim-btn" type="button"
+            title="Run isolated multi-agent SMS-failure simulation">
+            ⚡ Simulate Incident
+          </button>
+          <div id="connPill" class="conn-pill">
+            <span class="conn-dot"></span>
+            <span id="connText">Standby</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="telemetry-grid">
+        <div class="stat-chip">
+          <span class="stat-label">Battery</span>
+          <span id="statBattery" class="stat-val">--%</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">GPS Signal</span>
+          <span id="statSignal" class="stat-val">Waiting</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">Speed / Hdg</span>
+          <span id="statSpeed" class="stat-val">0 km/h</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">Heartbeat</span>
+          <span id="statHeartbeat" class="stat-val">--</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Map Workspace -->
+    <main class="map-stage">
+      <div id="map"></div>
+      <button id="recenterBtn" class="map-fab" type="button">◎ Recenter</button>
+
+      <!-- Shown when opened without a token so Judges can trigger a live simulation immediately -->
+      <div id="sandboxOverlay" class="sandbox-overlay" style="display:none;">
+        <div class="sandbox-title">🛡️ AMIRA Multi-Agent Incident Commander — Judge Sandbox</div>
+        <div class="sandbox-desc">
+          No active <code>?token=</code> detected. Launch an isolated simulation to watch
+          <strong>TriageAgent → DispatchAgent → ForensicAgent</strong> execute in real time, including
+          autonomous failover when SMS fails.
+        </div>
+        <div class="sandbox-controls">
+          <select id="sandboxScenario" class="sandbox-select">
+            <option value="forced_sms_failure">Forced SMS Failure → Autonomous WhatsApp Fallback</option>
+            <option value="safe_walk_anomaly">Safe Walk Route Deviation + Speed Spike</option>
+            <option value="silent_fake_call">Silent Fake Call Mute-Hold Escalation</option>
+          </select>
+          <button id="sandboxRunBtn" class="sandbox-run" type="button">⚡ Run Simulation</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Collapsible Bottom Command & Agent Trace Sheet -->
+    <section id="commandSheet" class="command-sheet">
+      <div class="quick-actions">
+        <a id="btnCallUser" class="action-btn call-user" href="#" aria-disabled="true">
+          <span>📞</span><span>Call User</span>
+        </a>
+        <a class="action-btn emergency" href="tel:112">
+          <span>🚔</span><span>Call 112</span>
+        </a>
+        <a id="btnMaps" class="action-btn" href="#" target="_blank" rel="noopener noreferrer" aria-disabled="true">
+          <span>🗺️</span><span>Directions</span>
+        </a>
+        <button id="btnShare" class="action-btn" type="button">
+          <span>🔗</span><span>Share Link</span>
+        </button>
+      </div>
+
+      <div class="drawer-tabs-bar">
+        <div class="tabs-group">
+          <button id="tabBtnTrace" class="tab-btn active" type="button">
+            <span>🤖 Agent Trace</span>
+            <span id="traceCountPill" class="trace-count-pill">0</span>
+          </button>
+          <button id="tabBtnForensics" class="tab-btn" type="button">
+            <span>🎙️ Audio &amp; PDF</span>
+          </button>
+        </div>
+        <button id="collapseBtn" class="collapse-btn" type="button">▼ Hide</button>
+      </div>
+
+      <!-- Tab 1: Real-Time Agent Reasoning & Tool Trace -->
+      <div id="tabPanelTrace" class="tab-panel active">
+        <div class="trace-summary-bar">
+          <span id="tracePhaseLabel">Phase: <strong>STANDBY</strong></span>
+          <span id="traceRiskLabel">Risk: <strong>--</strong></span>
+        </div>
+        <div id="traceList" class="trace-list">
+          <div class="trace-input-sum" style="padding: 8px 4px;">
+            Waiting for Incident Commander trace events (<code>TriageAgent → DispatchAgent → ForensicAgent</code>)...
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Forensic Audio, Whisper Transcript & PDF -->
+      <div id="tabPanelForensics" class="tab-panel">
+        <div class="evidence-panel">
+          <div class="evidence-header">
+            <div class="evidence-title">
+              <span>🎙️ Forensic Audio &amp; AI Transcript</span>
+              <span id="severityPill" class="severity-pill">RECORDING</span>
+            </div>
+            <a id="btnPdf" class="pdf-btn" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">
+              ⬇ PDF Report
+            </a>
+          </div>
+          <audio id="audioPlayer" controls preload="none" style="display:none;"></audio>
+          <div id="transcriptBox" class="transcript-box">
+            Waiting for encrypted audio upload &amp; Whisper analysis...
+          </div>
+          <div id="hashLine" class="hash-line" style="display:none;"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // Live Render backend URL
+    const PRODUCTION_API_URL = 'https://amira-backend-ou6t.onrender.com';
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const API_BASE_URL =
+      urlParams.get('api') ||
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+        ? window.location.origin
+        : PRODUCTION_API_URL);
+
+    let shareToken = urlParams.get('token');
+
+    const el = {
+      stateBadge: document.getElementById('stateBadge'),
+      userName: document.getElementById('userName'),
+      reasonLine: document.getElementById('reasonLine'),
+      connPill: document.getElementById('connPill'),
+      connText: document.getElementById('connText'),
+      statBattery: document.getElementById('statBattery'),
+      statSignal: document.getElementById('statSignal'),
+      statSpeed: document.getElementById('statSpeed'),
+      statHeartbeat: document.getElementById('statHeartbeat'),
+      btnCallUser: document.getElementById('btnCallUser'),
+      btnMaps: document.getElementById('btnMaps'),
+      btnShare: document.getElementById('btnShare'),
+      recenterBtn: document.getElementById('recenterBtn'),
+      headerSimBtn: document.getElementById('headerSimBtn'),
+      sandboxOverlay: document.getElementById('sandboxOverlay'),
+      sandboxScenario: document.getElementById('sandboxScenario'),
+      sandboxRunBtn: document.getElementById('sandboxRunBtn'),
+      commandSheet: document.getElementById('commandSheet'),
+      collapseBtn: document.getElementById('collapseBtn'),
+      tabBtnTrace: document.getElementById('tabBtnTrace'),
+      tabBtnForensics: document.getElementById('tabBtnForensics'),
+      tabPanelTrace: document.getElementById('tabPanelTrace'),
+      tabPanelForensics: document.getElementById('tabPanelForensics'),
+      traceCountPill: document.getElementById('traceCountPill'),
+      tracePhaseLabel: document.getElementById('tracePhaseLabel'),
+      traceRiskLabel: document.getElementById('traceRiskLabel'),
+      traceList: document.getElementById('traceList'),
+      severityPill: document.getElementById('severityPill'),
+      btnPdf: document.getElementById('btnPdf'),
+      audioPlayer: document.getElementById('audioPlayer'),
+      transcriptBox: document.getElementById('transcriptBox'),
+      hashLine: document.getElementById('hashLine'),
+    };
+
+    // ── Tabs & Drawer Collapse ──
+    function switchTab(tab) {
+      const isTrace = tab === 'trace';
+      el.tabBtnTrace.classList.toggle('active', isTrace);
+      el.tabBtnForensics.classList.toggle('active', !isTrace);
+      el.tabPanelTrace.classList.toggle('active', isTrace);
+      el.tabPanelForensics.classList.toggle('active', !isTrace);
+      el.commandSheet.classList.remove('collapsed');
+      el.collapseBtn.textContent = '▼ Hide';
+    }
+
+    el.tabBtnTrace.addEventListener('click', () => switchTab('trace'));
+    el.tabBtnForensics.addEventListener('click', () => switchTab('forensics'));
+    el.collapseBtn.addEventListener('click', () => {
+      const collapsed = el.commandSheet.classList.toggle('collapsed');
+      el.collapseBtn.textContent = collapsed ? '▲ Expand' : '▼ Hide';
+    });
+
+    // ── Map Setup ──
+    const map = L.map('map', { zoomControl: false }).setView([28.6139, 77.209], 12);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(map);
+
+    const trailCoords = [];
+    const trailPolyline = L.polyline([], {
+      color: '#ff3b5c',
+      weight: 4,
+      opacity: 0.92,
+      lineJoin: 'round',
+    }).addTo(map);
+
+    let userMarker = null;
+    let poiMarkers = [];
+    let autoFollow = true;
+    let activeSosId = null;
+    let lastTimestamp = null;
+    let evidencePoller = null;
+    let socket = null;
+    const seenTraceIds = new Set();
+
+    map.on('dragstart', () => { autoFollow = false; });
+    el.recenterBtn.addEventListener('click', () => {
+      autoFollow = true;
+      if (userMarker) map.setView(userMarker.getLatLng(), 16, { animate: true });
+    });
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function headingToCompass(deg) {
+      if (deg === null || deg === undefined || Number.isNaN(Number(deg))) return '--';
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      return dirs[Math.round(((Number(deg) % 360) / 45)) % 8];
+    }
+
+    function updateTelemetry(pt) {
+      const lat = Number(pt.lat);
+      const lng = Number(pt.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+      const latLng = [lat, lng];
+      trailCoords.push(latLng);
+      trailPolyline.setLatLngs(trailCoords);
+
+      const icon = L.divIcon({
+        className: '',
+        html: '<div class="user-marker-wrap"><div class="user-pulse"></div><div class="user-core"></div></div>',
+        iconSize: [34, 34],
+        iconAnchor: [17, 17],
+      });
+
+      if (!userMarker) {
+        userMarker = L.marker(latLng, { icon }).addTo(map);
+        map.setView(latLng, 16);
+      } else {
+        userMarker.setLatLng(latLng);
+        if (autoFollow) map.panTo(latLng, { animate: true });
+      }
+
+      if (pt.batteryPct !== undefined && pt.batteryPct !== null && pt.batteryPct !== '') {
+        const batt = Number(pt.batteryPct);
+        el.statBattery.textContent = `${batt}%`;
+        el.statBattery.className = `stat-val ${batt <= 20 ? 'low' : 'good'}`;
+      }
+
+      if (pt.accuracy !== undefined && pt.accuracy !== null) {
+        const acc = Math.round(Number(pt.accuracy));
+        el.statSignal.textContent = acc <= 18 ? `Strong (${acc}m)` : acc <= 50 ? `Fair (${acc}m)` : `Weak (${acc}m)`;
+        el.statSignal.className = `stat-val ${acc <= 18 ? 'good' : acc <= 50 ? 'warn' : 'low'}`;
+      } else {
+        el.statSignal.textContent = 'Locked';
+        el.statSignal.className = 'stat-val good';
+      }
+
+      const kmh = pt.speed && Number(pt.speed) > 0 ? Math.round(Number(pt.speed) * 3.6) : 0;
+      el.statSpeed.textContent = `${kmh} km/h ${headingToCompass(pt.heading)}`;
+
+      lastTimestamp = Number(pt.timestamp) || Date.now();
+      renderHeartbeatAge();
+
+      el.btnMaps.href = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+      el.btnMaps.setAttribute('aria-disabled', 'false');
+    }
+
+    function renderHeartbeatAge() {
+      if (!lastTimestamp) return;
+      const diffSec = Math.max(0, Math.floor((Date.now() - lastTimestamp) / 1000));
+      el.statHeartbeat.textContent =
+        diffSec < 5 ? 'Just now' : diffSec < 60 ? `${diffSec}s ago` : `${Math.floor(diffSec / 60)}m ago`;
+    }
+    setInterval(renderHeartbeatAge, 1000);
+
+    // ── Render Agent Trace Cards ──
+    function renderTraceStep(step, clearPlaceholder = true) {
+      if (!step || !step.traceId || seenTraceIds.has(step.traceId)) return;
+      if (clearPlaceholder && seenTraceIds.size === 0) {
+        el.traceList.innerHTML = '';
+      }
+      seenTraceIds.add(step.traceId);
+      el.traceCountPill.textContent = String(seenTraceIds.size);
+
+      const status = ['ok', 'retrying', 'fallback', 'failed'].includes(step.status)
+        ? step.status
+        : 'ok';
+      const statusLabel = status === 'retrying' ? 'RETRY' : status.toUpperCase();
+      const timeStr = new Date(step.timestamp || Date.now()).toLocaleTimeString();
+
+      const card = document.createElement('div');
+      card.className = `trace-card status-${status}`;
+      card.innerHTML = `
+        <div class="trace-card-head">
+          <div class="trace-agent-row">
+            <span class="agent-chip">${escapeHtml(step.agent)}</span>
+            <span class="tool-chip">${escapeHtml(step.toolName)}()</span>
+          </div>
+          <div class="trace-meta-right">
+            <span class="latency-tag">${Number(step.latencyMs || 0)}ms • ${escapeHtml(timeStr)}</span>
+            <span class="status-badge ${status}">${statusLabel}</span>
+          </div>
+        </div>
+        <div class="trace-decision">${escapeHtml(step.decision)}</div>
+        <div class="trace-input-sum">${escapeHtml(step.inputSummary)}</div>
+        ${step.errorReason ? `<div class="trace-error">⚠ ${escapeHtml(step.errorReason)}</div>` : ''}
+        <details class="trace-payload">
+          <summary>Inspect Tool Input / Output JSON</summary>
+          <pre class="json-pre">${escapeHtml(JSON.stringify({ toolInput: step.toolInput ?? {}, toolOutput: step.toolOutput ?? {} }, null, 2))}</pre>
+        </details>
+      `;
+
+      el.traceList.appendChild(card);
+    }
+
+    function renderIncidentStateMeta(meta) {
+      if (!meta) return;
+      if (meta.phase) {
+        el.tracePhaseLabel.innerHTML = `Phase: <strong>${escapeHtml(meta.phase)}</strong>`;
+      }
+      if (meta.riskAssessment) {
+        const r = meta.riskAssessment;
+        el.traceRiskLabel.innerHTML = `Risk: <strong>${escapeHtml(r.riskLevel)} (${Math.round(Number(r.confidence) * 100)}%)</strong>`;
+      }
+      if (meta.dispatchOutcome?.nearestSafeHavens?.length) {
+        poiMarkers.forEach((m) => map.removeLayer(m));
+        poiMarkers = meta.dispatchOutcome.nearestSafeHavens
+          .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && p.distanceMeters > 0)
+          .map((p) => {
+            const marker = L.circleMarker([p.lat, p.lng], {
+              radius: 7,
+              color: p.type === 'police' ? '#38bdf8' : '#10b981',
+              fillOpacity: 0.85,
+            }).addTo(map);
+            marker.bindPopup(`<b>${escapeHtml(p.name)}</b><br/>${p.type.toUpperCase()} • ${p.distanceMeters}m`);
+            return marker;
+          });
+      }
+    }
+
+    async function fetchInitialTrace(sosId) {
+      if (!sosId || !shareToken) return;
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/v1/incidents/${encodeURIComponent(sosId)}/trace?token=${encodeURIComponent(shareToken)}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        renderIncidentStateMeta(data);
+        if (Array.isArray(data.trace)) {
+          data.trace.forEach((s) => renderTraceStep(s));
+        }
+      } catch {
+        // Socket.io will hydrate
+      }
+    }
+
+    // ── Forensic Audio & Transcript Polling ──
+    function highlightKeywords(text, keywords) {
+      let safe = escapeHtml(text);
+      for (const kw of keywords || []) {
+        const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        safe = safe.replace(new RegExp(`(${esc})`, 'gi'), '<mark class="threat-kw">$1</mark>');
+      }
+      return safe;
+    }
+
+    async function pollForensics() {
+      if (!activeSosId || !shareToken) return;
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/v1/evidence/${encodeURIComponent(activeSosId)}/urls?token=${encodeURIComponent(shareToken)}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.forensicStatus !== 'completed') {
+          el.severityPill.textContent = 'ANALYZING...';
+          return;
+        }
+        if (evidencePoller) {
+          clearInterval(evidencePoller);
+          evidencePoller = null;
+        }
+
+        const sev = data.threatSeverity || 'MEDIUM';
+        el.severityPill.textContent = `${sev} THREAT`;
+        el.severityPill.className = `severity-pill ${sev}`;
+
+        if (data.urls?.audio) {
+          el.audioPlayer.src = data.urls.audio;
+          el.audioPlayer.style.display = 'block';
+        }
+        if (data.urls?.reportPdf) {
+          const pdfHref = data.urls.reportPdf.startsWith('http')
+            ? data.urls.reportPdf
+            : `${API_BASE_URL}${data.urls.reportPdf}`;
+          el.btnPdf.href = pdfHref;
+          el.btnPdf.style.display = 'inline-flex';
+        }
+        if (data.audioSha256) {
+          el.hashLine.textContent = `SHA-256 Verified: ${data.audioSha256}`;
+          el.hashLine.style.display = 'block';
+        }
+
+        const segments = data.report?.transcript?.segments || [];
+        const keywords = data.report?.threatAnalysis?.detectedKeywords || [];
+        if (segments.length > 0) {
+          el.transcriptBox.innerHTML = segments
+            .map(
+              (seg) =>
+                `<div class="seg-row" data-seek="${Number(seg.startSec)}"><span class="seg-time">[${Number(seg.startSec).toFixed(1)}s]</span>${highlightKeywords(seg.text, keywords)}</div>`
+            )
+            .join('');
+
+          el.transcriptBox.querySelectorAll('.seg-row').forEach((row) => {
+            row.addEventListener('click', () => {
+              const sec = Number(row.getAttribute('data-seek'));
+              if (Number.isFinite(sec) && el.audioPlayer.src) {
+                el.audioPlayer.currentTime = sec;
+                el.audioPlayer.play().catch(() => { });
+              }
+            });
+          });
+        } else {
+          el.transcriptBox.textContent =
+            data.report?.threatAnalysis?.aiSummary || 'No speech transcribed.';
+        }
+      } catch {
+        // Retry next tick
+      }
+    }
+
+    function startEvidencePolling(sosId) {
+      if (!sosId || activeSosId === sosId) return;
+      activeSosId = sosId;
+      void pollForensics();
+      if (!evidencePoller) {
+        evidencePoller = setInterval(pollForensics, 6000);
+      }
+    }
+
+    // ── Connect Socket.io /track ──
+    function setConnState(cls, label) {
+      el.connPill.className = `conn-pill ${cls}`;
+      el.connText.textContent = label;
+    }
+
+    function connectTrackingSocket(token) {
+      if (typeof io !== 'function') {
+        setConnState('disconnected', 'Socket CDN Unavailable');
+        return;
+      }
+      if (socket) {
+        socket.disconnect();
+        socket = null;
+      }
+      shareToken = token;
+      el.sandboxOverlay.style.display = 'none';
+      setConnState('', 'Connecting...');
+
+      socket = io(`${API_BASE_URL}/track`, {
+        transports: ['websocket', 'polling'],
+        auth: { shareToken: token },
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 10000,
+      });
+
+      socket.on('connect', () => setConnState('connected', 'LIVE'));
+      socket.on('disconnect', () => setConnState('disconnected', 'Offline'));
+      socket.io.on('reconnect_attempt', () => setConnState('', 'Reconnecting...'));
+      socket.on('connect_error', () => setConnState('disconnected', 'Auth/Net Error'));
+
+      socket.on('location:snapshot', (snap) => {
+        if (!snap) return;
+        if (snap.userName) el.userName.textContent = snap.userName;
+        if (snap.reason) el.reasonLine.textContent = snap.reason;
+
+        el.stateBadge.textContent = snap.isSimulation
+          ? '● SANDBOX SOS'
+          : snap.mode === 'SAFE_WALK'
+            ? '● SAFE WALK'
+            : '● ACTIVE SOS';
+        el.stateBadge.className = `sos-badge ${snap.mode === 'SAFE_WALK' ? 'safewalk' : ''}`;
+
+        if (snap.userPhone) {
+          el.btnCallUser.href = `tel:${snap.userPhone}`;
+          el.btnCallUser.setAttribute('aria-disabled', 'false');
+        }
+
+        if (Array.isArray(snap.trail)) {
+          trailCoords.length = 0;
+          snap.trail.forEach((p) => {
+            if (Number.isFinite(p.lat) && Number.isFinite(p.lng)) {
+              trailCoords.push([p.lat, p.lng]);
+            }
+          });
+          trailPolyline.setLatLngs(trailCoords);
+        }
+
+        if (snap.latest) updateTelemetry(snap.latest);
+        renderIncidentStateMeta(snap);
+        if (snap.sosId) {
+          startEvidencePolling(snap.sosId);
+          void fetchInitialTrace(snap.sosId);
+        }
+      });
+
+      socket.on('location:update', (pt) => {
+        if (pt.sosId && !activeSosId) startEvidencePolling(pt.sosId);
+        updateTelemetry(pt);
+      });
+
+      socket.on('agent:trace:history', (history) => {
+        if (Array.isArray(history)) {
+          history.forEach((step) => renderTraceStep(step));
+        }
+      });
+
+      socket.on('agent:trace', (step) => {
+        renderTraceStep(step);
+      });
+
+      socket.on('incident:state', (meta) => {
+        renderIncidentStateMeta(meta);
+      });
+    }
+
+    // ── Judge Sandbox Trigger ──
+    async function triggerSandboxSimulation(scenario = 'forced_sms_failure') {
+      el.headerSimBtn.disabled = true;
+      el.sandboxRunBtn.disabled = true;
+      el.headerSimBtn.textContent = '⏳ Simulating...';
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/v1/incidents/simulate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scenario }),
+        });
+        if (!res.ok) throw new Error(`Simulation failed (${res.status})`);
+        const data = await res.json();
+
+        // Reset local trace UI & bind to simulated incident
+        seenTraceIds.clear();
+        el.traceList.innerHTML = '';
+        el.traceCountPill.textContent = '0';
+        trailCoords.length = 0;
+        activeSosId = null;
+
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('token', data.shareToken);
+        window.history.replaceState({}, '', nextUrl.toString());
+
+        if (Array.isArray(data.trace)) {
+          data.trace.forEach((s) => renderTraceStep(s));
+        }
+        renderIncidentStateMeta(data);
+        connectTrackingSocket(data.shareToken);
+        switchTab('trace');
+      } catch (err) {
+        alert(`Sandbox simulation error: ${err.message}`);
+      } finally {
+        el.headerSimBtn.disabled = false;
+        el.sandboxRunBtn.disabled = false;
+        el.headerSimBtn.textContent = '⚡ Simulate Incident';
+      }
+    }
+
+    el.headerSimBtn.addEventListener('click', () => {
+      void triggerSandboxSimulation(el.sandboxScenario.value || 'forced_sms_failure');
+    });
+    el.sandboxRunBtn.addEventListener('click', () => {
+      void triggerSandboxSimulation(el.sandboxScenario.value || 'forced_sms_failure');
+    });
+
+    el.btnShare.addEventListener('click', async () => {
+      const url = window.location.href;
+      if (navigator.share) {
+        await navigator.share({ title: 'AMIRA Live Guardian Command', url }).catch(() => { });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(url);
+        el.btnShare.querySelector('span:last-child').textContent = 'Copied!';
+        setTimeout(() => {
+          el.btnShare.querySelector('span:last-child').textContent = 'Share Link';
+        }, 2000);
+      }
+    });
+
+    if (shareToken) {
+      connectTrackingSocket(shareToken);
+    } else {
+      el.sandboxOverlay.style.display = 'flex';
+    }
+  </script>
+</body>
+
+</html>

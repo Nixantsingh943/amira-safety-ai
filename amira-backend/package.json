@@ -1,0 +1,39 @@
+{
+  "name": "amira-backend",
+  "version": "2.0.0",
+  "description": "AMIRA Production Backend & Multi-Agent Incident Commander",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/server.js",
+    "test:agents": "npx tsx scripts/testCommander.ts"
+  },
+  "dependencies": {
+    "@socket.io/redis-adapter": "^8.3.0",
+    "bullmq": "^5.34.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "firebase-admin": "^13.0.2",
+    "helmet": "^8.0.0",
+    "ioredis": "^5.4.2",
+    "ngeohash": "^0.6.3",
+    "openai": "^4.77.3",
+    "pdfkit": "^0.16.0",
+    "socket.io": "^4.8.1",
+    "twilio": "^5.4.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.5",
+    "@types/pdfkit": "^0.13.6",
+    "socket.io-client": "^4.8.4",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
