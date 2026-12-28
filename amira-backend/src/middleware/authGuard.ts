@@ -8,8 +8,18 @@ export interface AuthedRequest extends Request {
   shareTokenSosId?: string;
 }
 
-export function isFirebaseAdminConfigured(): boolean {
+let serviceAccountConfigured = false;
+
+export function setFirebaseServiceAccountConfigured(enabled: boolean): void {
+  serviceAccountConfigured = enabled;
+}
+
+export function isFirebaseTokenVerifierConfigured(): boolean {
   return admin.apps.length > 0;
+}
+
+export function isFirebaseAdminConfigured(): boolean {
+  return admin.apps.length > 0 && serviceAccountConfigured;
 }
 
 /**
@@ -24,7 +34,7 @@ export async function requireFirebaseAuth(
 ): Promise<void> {
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) {
-    if (!isFirebaseAdminConfigured() && process.env.ALLOW_DEV_AUTH_BYPASS === 'true') {
+    if (!isFirebaseTokenVerifierConfigured() && process.env.ALLOW_DEV_AUTH_BYPASS === 'true') {
       req.uid = req.header('X-Dev-Uid') ?? 'dev_user_01';
       next();
       return;
@@ -33,7 +43,7 @@ export async function requireFirebaseAuth(
     return;
   }
 
-  if (!isFirebaseAdminConfigured()) {
+  if (!isFirebaseTokenVerifierConfigured()) {
     if (process.env.ALLOW_DEV_AUTH_BYPASS === 'true') {
       req.uid = req.header('X-Dev-Uid') ?? 'dev_user_01';
       next();

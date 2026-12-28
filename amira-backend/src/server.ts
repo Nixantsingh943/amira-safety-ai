@@ -10,14 +10,18 @@ import * as admin from 'firebase-admin';
 
 import { connectRedis, isRedisReady } from './services/redisClient';
 import { getAllowedOrigins } from './services/corsConfig';
-import { requireFirebaseAuth } from './middleware/authGuard';
+import {
+  isFirebaseAdminConfigured,
+  requireFirebaseAuth,
+  setFirebaseServiceAccountConfigured,
+} from './middleware/authGuard';
 import { handleTriggerIncident, incidentsRouter } from './routes/incidents';
 import { routingRouter } from './routes/routing';
 import { evidenceRouter } from './routes/evidence';
 import { initLocationGateway } from './sockets/locationGateway';
 import { startForensicsWorker } from './workers/forensicsWorker';
 
-// Initialize Firebase Admin cleanly when credentials are provided
+// Initialize Firebase Admin for JWT verification + optional Firestore/Storage credentials
 if (!admin.apps.length) {
   const saPath = path.resolve(__dirname, '../serviceAccountKey.json');
   if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
@@ -27,6 +31,7 @@ if (!admin.apps.length) {
       ),
       storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
     });
+    setFirebaseServiceAccountConfigured(true);
   } else if (fs.existsSync(saPath)) {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const sa = require(saPath);
@@ -34,6 +39,12 @@ if (!admin.apps.length) {
       credential: admin.credential.cert(sa),
       storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
     });
+    setFirebaseServiceAccountConfigured(true);
+  } else {
+    admin.initializeApp({
+      projectId: process.env.FIREBASE_PROJECT_ID || 'amira-22213',
+    });
+    setFirebaseServiceAccountConfigured(false);
   }
 }
 
@@ -61,6 +72,7 @@ app.get('/health', (_req, res) => {
     uptimeSec: Math.round(process.uptime()),
     redisConnected: isRedisReady(),
     firebaseConfigured: admin.apps.length > 0,
+    firebaseServiceAccountConfigured: isFirebaseAdminConfigured(),
     judgeSimulatorEnabled: process.env.ENABLE_JUDGE_SIMULATOR !== 'false',
   });
 });

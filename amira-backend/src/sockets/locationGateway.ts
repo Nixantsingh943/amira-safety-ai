@@ -11,7 +11,7 @@ import {
   registerIncidentStreamEmitters,
   resolveSosIdByShareToken,
 } from '../agents/incidentState';
-import { isFirebaseAdminConfigured } from '../middleware/authGuard';
+import { isFirebaseTokenVerifierConfigured } from '../middleware/authGuard';
 
 const locationUpdateSchema = z.object({
   sosId: z.string().min(4),
@@ -85,7 +85,7 @@ export function initLocationGateway(httpServer: HttpServer): Server {
         return next();
       }
 
-      if (idToken && isFirebaseAdminConfigured()) {
+      if (idToken && isFirebaseTokenVerifierConfigured()) {
         const decoded = await admin.auth().verifyIdToken(idToken);
         socket.data = { uid: decoded.uid, role: 'victim' };
         return next();

@@ -182,7 +182,8 @@ evidenceRouter.post(
       }
     }
 
-    const apiBase = process.env.PUBLIC_API_BASE_URL ?? 'http://localhost:5000';
+    const apiBase =
+      process.env.PUBLIC_API_BASE_URL ?? 'https://amira-backend-ou6t.onrender.com';
     res.status(202).json({
       status: 'processing',
       forensicJobId: `forensic_${sosId}`,

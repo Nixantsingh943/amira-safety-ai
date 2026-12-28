@@ -9,6 +9,7 @@ import OpenAI from 'openai';
 import PDFDocument from 'pdfkit';
 import { getRedisClient, store } from '../services/redisClient';
 import { getIncidentState } from '../agents/incidentState';
+import { isFirebaseAdminConfigured } from '../middleware/authGuard';
 
 export interface ForensicsJobPayload {
   sosId: string;
@@ -376,7 +377,7 @@ export async function processForensicsPayload(
     const jsonPath = `evidence/${uid}/${sosId}/report.json`;
     const pdfPath = `evidence/${uid}/${sosId}/report.pdf`;
 
-    if (admin.apps.length > 0 && process.env.FIREBASE_STORAGE_BUCKET) {
+    if (isFirebaseAdminConfigured() && process.env.FIREBASE_STORAGE_BUCKET) {
       const bucket = admin.storage().bucket();
       await Promise.all([
         bucket.upload(decryptedAudioPath, {
