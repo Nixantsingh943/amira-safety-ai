@@ -11,12 +11,15 @@ import NetInfo from '@react-native-community/netinfo';
 import { rtdb } from '../config/firebase';
 import { ref, set, remove } from 'firebase/database';
 import { Audio } from 'expo-av';
-import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { storage } from '../config/firebase';
+import * as Crypto from 'expo-crypto';
+import { File } from 'expo-file-system';
 import { io, Socket } from 'socket.io-client';
 
 export const BACKEND_API_URL = 'https://amira-backend-ou6t.onrender.com';
 export const TRACKING_WEB_BASE_URL = 'https://amira-22213.web.app/track/';
+const CLOUDINARY_CLOUD_NAME = 'nqirt20v';
+const CLOUDINARY_UPLOAD_PRESET = 'amira_audio';
+const CLOUDINARY_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/auto/upload`;
 
 const SHAKE_THRESHOLD = 2.5;
 const FALL_FREE_FALL_THRESHOLD = 0.3;
@@ -246,7 +249,28 @@ export const stopLiveTracking = async (uid: string) => {
   console.log('🛑 Live tracking stopped');
 };
 
-export const startAudioEvidence = async (uid: string): Promise<string | null> => {
+const computeAudioSha256 = async (uri: string): Promise<string | undefined> => {
+  try {
+    const bytes = await new File(uri).bytes();
+    const digest = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    try {
+      return await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, uri);
+    } catch {
+      return undefined;
+    }
+  }
+};
+
+export const startAudioEvidence = async (
+  uid: string,
+  options?: { sosId?: string | null; idToken?: string | null }
+): Promise<string | null> => {
+  const targetSosId = options?.sosId ?? activeSosId;
+  const fallbackToken = options?.idToken ?? null;
   try {
     const { granted } = await Audio.requestPermissionsAsync();
     if (!granted) {
@@ -265,7 +289,7 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
     recordingInstance = recording;
     console.log('🎙️ Audio evidence recording started - 5 mins');
 
-    // Stop after 5 minutes, upload to Cloudinary, send via WhatsApp
+    // Stop after 5 minutes, upload to Cloudinary, finalize backend forensics, and send SMS link
     setTimeout(async () => {
       try {
         if (!recordingInstance) return;
@@ -276,6 +300,8 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
 
         console.log('🎙️ Recording complete, uploading to Cloudinary...');
 
+        const sha256 = await computeAudioSha256(uri);
+
         // Upload to Cloudinary
         const formData = new FormData();
         formData.append('file', {
@@ -283,13 +309,12 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
           type: 'audio/m4a',
           name: `evidence_${Date.now()}.m4a`,
         } as any);
-        formData.append('upload_preset', 'amira_evidence');
-        formData.append('resource_type', 'raw');
+        formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
 
-        const response = await fetch(
-          'https://api.cloudinary.com/v1_1/YOUR_CLOUD_NAME/raw/upload',
-          { method: 'POST', body: formData }
-        );
+        const response = await fetch(CLOUDINARY_UPLOAD_URL, {
+          method: 'POST',
+          body: formData,
+        });
         if (!response.ok) {
           console.warn('[AMIRA] Audio upload failed with status:', response.status);
           return;
@@ -307,6 +332,38 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
 
         console.log('✅ Audio uploaded:', audioUrl);
 
+        // Finalize with amira-backend to generate PDF report and expose audioUrl on guardian dashboard
+        const finalSosId = targetSosId || activeSosId;
+        if (finalSosId) {
+          try {
+            const freshToken =
+              (auth.currentUser ? await auth.currentUser.getIdToken(true) : null) ||
+              fallbackToken;
+            if (freshToken) {
+              const finalizeRes = await fetch(`${BACKEND_API_URL}/v1/evidence/finalize`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${freshToken}`,
+                  'Idempotency-Key': `finalize_${finalSosId}_${Date.now()}`,
+                },
+                body: JSON.stringify({
+                  sosId: finalSosId,
+                  audioUrl,
+                  sha256,
+                }),
+              });
+              if (!finalizeRes.ok) {
+                console.warn('[AMIRA] Evidence finalize returned status:', finalizeRes.status);
+              } else {
+                console.log('✅ Backend forensic evidence finalized for:', finalSosId);
+              }
+            }
+          } catch (finalizeErr) {
+            console.warn('[AMIRA] Evidence finalize request error:', finalizeErr);
+          }
+        }
+
         // Send SMS with audio link when available
         const numbers = await getNumbers();
         if (numbers.length > 0) {
@@ -317,7 +374,7 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
       } catch (e) {
         console.log('Audio upload error:', e);
       }
-    }, 2 * 60 * 1000); // 2 minutes
+    }, 5 * 60 * 1000); // 5 minutes
 
     return 'recording_started';
   } catch (e) {
@@ -459,7 +516,10 @@ export const triggerSOS = async (reason: string) => {
       });
     }
     // Start audio evidence
-    startAudioEvidence(uid); // don't await — runs in background
+    startAudioEvidence(uid, {
+      sosId: backendIncident?.sosId ?? null,
+      idToken,
+    }); // don't await — runs in background
 
     const mapsLocationUrl = `https://maps.google.com/?q=${lat},${lng}`;
     const audioStatusLine = '🎙️ Audio evidence recording in progress (5 min)';

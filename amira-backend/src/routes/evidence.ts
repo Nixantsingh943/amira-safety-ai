@@ -14,6 +14,7 @@ import { store } from '../services/redisClient';
 import {
   ForensicReportJson,
   getForensicsQueue,
+  processCloudinaryForensicsPayload,
   processForensicsPayload,
 } from '../workers/forensicsWorker';
 
@@ -30,7 +31,7 @@ const chunkSchema = z.object({
   cipherBase64: z.string().min(20),
 });
 
-const finalizeSchema = z.object({
+const chunkFinalizeSchema = z.object({
   sosId: z.string().min(4).max(128).regex(/^[a-zA-Z0-9_-]+$/),
   totalChunks: z.number().int().min(1).max(2000),
   totalBytes: z.number().int().positive().max(150 * 1024 * 1024),
@@ -39,6 +40,14 @@ const finalizeSchema = z.object({
     .enum(['audio/m4a', 'audio/mp4', 'audio/aac', 'audio/wav'])
     .default('audio/m4a'),
 });
+
+const cloudinaryFinalizeSchema = z.object({
+  sosId: z.string().min(4).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  audioUrl: z.string().url(),
+  sha256: z.string().min(16).max(128).optional(),
+});
+
+const finalizeSchema = z.union([cloudinaryFinalizeSchema, chunkFinalizeSchema]);
 
 async function assertIncidentOwner(sosId: string, uid: string): Promise<boolean> {
   if (isFirebaseAdminConfigured()) {
@@ -124,25 +133,53 @@ evidenceRouter.post(
   '/finalize',
   requireFirebaseAuth,
   async (req: AuthedRequest, res: Response) => {
-    const idempotencyKey = req.header('Idempotency-Key');
-    if (!idempotencyKey) {
-      res.status(400).json({ error: 'Idempotency-Key header is required' });
-      return;
-    }
-
     const parsed = finalizeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid finalize payload', details: parsed.error.flatten() });
       return;
     }
 
-    const { sosId, totalChunks, totalBytes, keyBase64, mimeType } = parsed.data;
+    const sosId = parsed.data.sosId;
+    const idempotencyKey =
+      req.header('Idempotency-Key') ??
+      ('audioUrl' in parsed.data ? `cloudinary_${sosId}_${parsed.data.sha256 || 'latest'}` : undefined);
+
+    if (!idempotencyKey) {
+      res.status(400).json({ error: 'Idempotency-Key header is required' });
+      return;
+    }
+
     const isOwner = await assertIncidentOwner(sosId, req.uid!);
     if (!isOwner) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
 
+    const apiBase =
+      process.env.PUBLIC_API_BASE_URL ?? 'https://amira-backend-ou6t.onrender.com';
+
+    // Direct Cloudinary audioUrl path (no Firebase Storage required)
+    if ('audioUrl' in parsed.data) {
+      const finalizeLock = `evidence:finalized:${sosId}`;
+      const acquired = await store.set(finalizeLock, idempotencyKey, 86400, true);
+      if (acquired) {
+        await processCloudinaryForensicsPayload({
+          sosId,
+          uid: req.uid!,
+          audioUrl: parsed.data.audioUrl,
+          sha256: parsed.data.sha256,
+        });
+      }
+
+      res.status(200).json({
+        status: 'completed',
+        forensicJobId: `forensic_${sosId}`,
+        signedUrl: `${apiBase}/v1/evidence/${sosId}/urls`,
+      });
+      return;
+    }
+
+    const { totalChunks, totalBytes, keyBase64, mimeType } = parsed.data;
     const keyBuf = Buffer.from(keyBase64, 'base64');
     if (keyBuf.length !== 32) {
       res.status(400).json({ error: 'Invalid AES-256 key length' });
@@ -182,8 +219,6 @@ evidenceRouter.post(
       }
     }
 
-    const apiBase =
-      process.env.PUBLIC_API_BASE_URL ?? 'https://amira-backend-ou6t.onrender.com';
     res.status(202).json({
       status: 'processing',
       forensicJobId: `forensic_${sosId}`,
@@ -208,7 +243,10 @@ evidenceRouter.get(
           : '';
       const apiBase = process.env.PUBLIC_API_BASE_URL ?? '';
 
-      let audioSigned: string | null = null;
+      let audioSigned: string | null =
+        report.integrity.audioStoragePath?.startsWith('http')
+          ? report.integrity.audioStoragePath
+          : null;
       let pdfSigned: string = `${apiBase}/v1/evidence/${sosId}/report.pdf${tokenQuery}`;
       let jsonSigned: string = `${apiBase}/v1/evidence/${sosId}/urls${tokenQuery}`;
 

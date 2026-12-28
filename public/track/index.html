@@ -1474,6 +1474,9 @@
 
       socket.on('incident:state', (meta) => {
         renderIncidentStateMeta(meta);
+        if (meta?.forensicSummary?.status === 'completed') {
+          void pollForensics();
+        }
       });
     }
 
