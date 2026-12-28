@@ -324,7 +324,7 @@ export function useAppTheme(forceMode?: ThemeMode): AppTheme {
   return mode === 'light' ? lightTheme : darkTheme;
 }
 
-// Backward-compatible exports for existing template components (`useThemeColor`, `ThemedText`, `ThemedView`)
+// Compatibility palette exports for shared themed UI primitives (`useThemeColor`, `ThemedText`, `ThemedView`)
 export const Colors = {
   light: {
     text: colors.light.text,

@@ -228,7 +228,7 @@ export async function runJudgeSimulation(options: {
     sosId,
     uid: 'judge_sandbox_user',
     shareToken,
-    userName: 'Tanmay Thakur',
+    userName: 'AMIRA (Judge Demo)',
     userPhone: '+916307724525',
     reason,
     triggerSource:

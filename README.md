@@ -71,7 +71,7 @@ Built for mission-critical reliability in [`amira-backend/src/agents/`](./amira-
   - AES-256-GCM chunk decryption with AAD (`${sosId}:${chunkIndex}`), `SHA-256` audio digest computation, multilingual Whisper transcription (`whisper-1` for English/Hindi/Hinglish) with threat keyword extraction (`THREAT_LEXICON`), GPS trail correlation, `pdfkit` report rendering, and 15-minute V4 signed URLs (`GET /v1/evidence/:sosId/urls` protected by `requireIncidentAccess`).
 
 ### Smart Navigation & Safe Walk
-- **Mobile Map & Safe Walk (`app/(tabs)/map.tsx`):** `react-native-maps` with Nominatim destination search, OSRM walking route, Overpass police/hospital lookup with one-tap `100`/`108` calling, and a background-resilient Safe Walk countdown timer (`walkEndTime`) that triggers `triggerSOS('Safe Walk Expired')` if unchecked.
+- **Mobile Map & Safe Walk (`app/(tabs)/map.tsx`):** `react-native-webview` (Leaflet + CARTO) with Nominatim destination search, OSRM walking route, Overpass police/hospital lookup with one-tap `100`/`108` calling, and a background-resilient Safe Walk countdown timer (`walkEndTime`) that triggers `triggerSOS('Safe Walk Expired')` if unchecked.
 - **Backend Geohash Spatial Proxy (`src/routes/routing.ts`):** `POST /v1/routing/safe-routes` and `/v1/routing/nearby-places` score OSRM `alternatives=3` by street lighting, emergency POI proximity, road density, and time of day, caching Overpass tiles by 6-char `ngeohash` (`TTL: 24h`) to protect Overpass from rate limits.
 
 ### Fake Call & Guardian Management
@@ -114,13 +114,12 @@ amira-app-main/
 │   │   ├── workers/forensicsWorker.ts  # BullMQ AES-GCM decrypt, Whisper & PDFKit worker
 │   │   └── server.ts                   # Express + Helmet + CORS + RateLimit + Socket.io entry
 │   ├── scripts/testCommander.ts        # Automated multi-agent, trace & Socket.io verification
-│   ├── server.js / routes/auth.js      # Legacy Express/Mongoose starter files
 │   ├── package.json & tsconfig.json
 ├── docs/
 │   └── AGENT_ARCHITECTURE.md           # Mermaid state & sequence diagrams for Commander
 ├── public/
 │   ├── track/index.html                # Dark-mode Guardian Dashboard + Live Agent Trace drawer
-│   ├── track.html & 404.html
+│   ├── favicon.png & 404.html
 ├── utils/                              # backgroundService.ts, sosQueue.ts, guardianStorage.ts, showAlert.ts
 ├── config/firebase.ts                  # Firebase App, Auth, Firestore, Storage, RTDB
 ├── constants/theme.ts & hooks/         # Theme colors, fonts & color-scheme hooks
@@ -136,12 +135,12 @@ amira-app-main/
 |---|---|
 | **Mobile App** | React Native `0.81.5`, Expo `~54.0.33`, Expo Router `~6.0.23`, TypeScript `~5.9.2` |
 | **Sensors & Comms** | `expo-location`, `expo-sensors`, `expo-battery`, `expo-sms`, `expo-av`, `expo-speech`, `expo-speech-recognition`, `expo-haptics` |
-| **Maps & UI** | `react-native-maps`, `react-native-reanimated`, `react-native-gesture-handler`, Nominatim, OSRM, Overpass API |
+| **Maps & UI** | `react-native-webview` (Leaflet + OSM/CARTO), `react-native-reanimated`, `react-native-gesture-handler`, Nominatim, OSRM, Overpass API |
 | **Backend & Agents** | Node.js, Express `^4.21.2`, TypeScript `^5.7.2`, `zod`, `helmet`, `express-rate-limit` |
 | **State, Queue & Realtime** | `ioredis` `^5.4.2`, `bullmq` `^5.34.0`, `socket.io` `^4.8.1`, `@socket.io/redis-adapter` |
 | **AI, Forensics & Comms** | `openai` (Whisper + `gpt-4o-mini`), `pdfkit`, `twilio`, `ngeohash`, WhatsApp Cloud API |
 | **Firebase & Hosting** | `firebase` `^11.1.0`, `firebase-admin` `^13.0.2` (Auth, Firestore, RTDB, Storage, Hosting) |
-| **Guardian Dashboard** | `public/track/index.html` (Leaflet `1.9.4`, CARTO Dark Matter, `socket.io-client` `4.8.1`) |
+| **Guardian Dashboard** | `public/track/index.html` (Leaflet `1.9.4`, OpenStreetMap/CARTO, `socket.io-client` `4.8.4`) |
 
 ---
 
@@ -156,7 +155,7 @@ PORT=5000
 REDIS_URL=redis://127.0.0.1:6379
 ALLOWED_ORIGINS=https://amira-22213.web.app,http://localhost:5000
 PUBLIC_TRACK_BASE_URL=https://amira-22213.web.app/track/
-PUBLIC_API_BASE_URL=https://api.amira-safety.com
+PUBLIC_API_BASE_URL=https://amira-backend-ou6t.onrender.com
 ENABLE_JUDGE_SIMULATOR=true
 
 # Firebase Admin (provide serviceAccountKey.json OR JSON string)
