@@ -13,6 +13,10 @@ import { ref, set, remove } from 'firebase/database';
 import { Audio } from 'expo-av';
 import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { storage } from '../config/firebase';
+import { io, Socket } from 'socket.io-client';
+
+export const BACKEND_API_URL = 'https://amira-backend-ou6t.onrender.com';
+export const TRACKING_WEB_BASE_URL = 'https://amira-22213.web.app/track/';
 
 const SHAKE_THRESHOLD = 2.5;
 const FALL_FREE_FALL_THRESHOLD = 0.3;
@@ -31,7 +35,33 @@ let locationSubscription: any = null;
 let isRunning = false;
 let liveTrackingInterval: any = null;
 let liveTrackingTimeout: any = null;
+let liveSocket: Socket | null = null;
+let activeSosId: string | null = null;
 let recordingInstance: Audio.Recording | null = null;
+
+type GuardianTarget = { name: string; phone: string };
+
+type BackendTriggerSource =
+  | 'MANUAL_SOS'
+  | 'VOICE_DISTRESS'
+  | 'SHAKE'
+  | 'FALL'
+  | 'SAFE_WALK_ANOMALY'
+  | 'SILENT_FAKE_CALL'
+  | 'BATTERY_LOW'
+  | 'GEOFENCE_EXIT';
+
+const mapReasonToTriggerSource = (reason: string): BackendTriggerSource => {
+  const r = reason.toLowerCase();
+  if (r.includes('shake')) return 'SHAKE';
+  if (r.includes('fall')) return 'FALL';
+  if (r.includes('voice')) return 'VOICE_DISTRESS';
+  if (r.includes('safe walk')) return 'SAFE_WALK_ANOMALY';
+  if (r.includes('fake call') || r.includes('silent')) return 'SILENT_FAKE_CALL';
+  if (r.includes('battery')) return 'BATTERY_LOW';
+  if (r.includes('safe zone') || r.includes('geofence')) return 'GEOFENCE_EXIT';
+  return 'MANUAL_SOS';
+};
 
 let onTriggerCallback: ((reason: string) => void) | null = null;
 export const setTriggerCallback = (cb: (reason: string) => void) => {
@@ -42,7 +72,7 @@ const fireTrigger = (reason: string) => {
   else triggerSOS(reason);
 };
 
-const getNumbers = async (): Promise<string[]> => {
+const getGuardians = async (): Promise<GuardianTarget[]> => {
   try {
     const net = await NetInfo.fetch();
     if (net.isConnected) {
@@ -50,12 +80,32 @@ const getNumbers = async (): Promise<string[]> => {
       if (user) {
         const q = query(collection(db, 'guardians'), where('uid', '==', user.uid));
         const snap = await getDocs(q);
-        if (!snap.empty) return snap.docs.map(d => d.data().phone);
+        if (!snap.empty) {
+          return snap.docs
+            .map((d) => {
+              const data = d.data() as { name?: string; phone?: string };
+              return {
+                name: (data.name || 'Guardian').trim() || 'Guardian',
+                phone: String(data.phone || '').trim(),
+              };
+            })
+            .filter((g) => g.phone.length >= 7);
+        }
       }
     }
   } catch {}
   const offline = await getGuardiansOffline();
-  return offline.map((g: any) => g.phone);
+  return (offline as Array<{ name?: string; phone?: string }>)
+    .map((g) => ({
+      name: (g.name || 'Guardian').trim() || 'Guardian',
+      phone: String(g.phone || '').trim(),
+    }))
+    .filter((g) => g.phone.length >= 7);
+};
+
+const getNumbers = async (): Promise<string[]> => {
+  const guardians = await getGuardians();
+  return guardians.map((g) => g.phone);
 };
 
 const requestSmsPermission = async (): Promise<boolean> => {
@@ -92,7 +142,36 @@ const getDistance = (lat1: number, lon1: number, lat2: number, lon2: number): nu
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
-export const startLiveTracking = async (uid: string) => {
+export const startLiveTracking = async (
+  uid: string,
+  options?: { sosId?: string | null; idToken?: string | null }
+) => {
+  if (options?.sosId) {
+    activeSosId = options.sosId;
+  }
+
+  if (options?.idToken && activeSosId && (!liveSocket || !liveSocket.connected)) {
+    try {
+      liveSocket?.disconnect();
+      liveSocket = io(`${BACKEND_API_URL}/track`, {
+        transports: ['websocket', 'polling'],
+        auth: { idToken: options.idToken },
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1500,
+        reconnectionDelayMax: 10000,
+      });
+      liveSocket.on('connect', () => {
+        console.log('🔌 Socket.io /track connected for SOS:', activeSosId);
+      });
+      liveSocket.on('connect_error', (err) => {
+        console.warn('[AMIRA Socket] /track connect_error:', err?.message || err);
+      });
+    } catch (e) {
+      console.warn('[AMIRA Socket] Init error:', e);
+    }
+  }
+
   if (liveTrackingInterval) return; // already running
 
   const writeLocation = async () => {
@@ -100,11 +179,33 @@ export const startLiveTracking = async (uid: string) => {
       const loc = await Location.getCurrentPositionAsync({
         accuracy: Location.Accuracy.High,
       });
-      await set(ref(rtdb, `locations/${uid}`), {
-        lat: loc.coords.latitude,
-        lng: loc.coords.longitude,
-        timestamp: Date.now(),
-      });
+      let batteryPct: number | null = null;
+      try {
+        const lvl = await Battery.getBatteryLevelAsync();
+        if (lvl >= 0) batteryPct = Math.round(lvl * 100);
+      } catch {}
+
+      if (liveSocket?.connected && activeSosId) {
+        liveSocket.emit('location:emit', {
+          sosId: activeSosId,
+          lat: loc.coords.latitude,
+          lng: loc.coords.longitude,
+          speed: loc.coords.speed ?? 0,
+          heading: loc.coords.heading ?? null,
+          accuracy: loc.coords.accuracy ?? 12,
+          batteryPct,
+          audioRecording: Boolean(recordingInstance),
+          timestamp: Date.now(),
+        });
+      }
+
+      if (uid && uid !== 'unknown') {
+        await set(ref(rtdb, `locations/${uid}`), {
+          lat: loc.coords.latitude,
+          lng: loc.coords.longitude,
+          timestamp: Date.now(),
+        });
+      }
     } catch (e) {
       console.log('Live tracking write error:', e);
     }
@@ -115,7 +216,7 @@ export const startLiveTracking = async (uid: string) => {
 
   // Auto-stop after 30 minutes
   liveTrackingTimeout = setTimeout(() => {
-    stopLiveTracking(uid);
+    void stopLiveTracking(uid);
   }, 30 * 60 * 1000);
 
   console.log('📍 Live tracking started');
@@ -130,8 +231,15 @@ export const stopLiveTracking = async (uid: string) => {
     clearTimeout(liveTrackingTimeout);
     liveTrackingTimeout = null;
   }
+  if (liveSocket) {
+    liveSocket.disconnect();
+    liveSocket = null;
+  }
+  activeSosId = null;
   try {
-    await remove(ref(rtdb, `locations/${uid}`));
+    if (uid && uid !== 'unknown') {
+      await remove(ref(rtdb, `locations/${uid}`));
+    }
   } catch (e) {
     console.log('Stop tracking error:', e);
   }
@@ -219,16 +327,87 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
 };
     
 
- export const triggerSOS = async (reason: string) => {
+const triggerBackendIncident = async (params: {
+  idToken: string;
+  userName: string;
+  userPhone?: string;
+  reason: string;
+  lat: number;
+  lng: number;
+  speedMs: number | null;
+  batteryPct: number | null;
+  guardians: GuardianTarget[];
+}): Promise<{ sosId: string; shareToken: string; trackingUrl: string } | null> => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const idempotencyKey = `sos_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const res = await fetch(`${BACKEND_API_URL}/v1/incidents/trigger`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.idToken}`,
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        userName: params.userName,
+        userPhone: params.userPhone,
+        reason: params.reason,
+        triggerSource: mapReasonToTriggerSource(params.reason),
+        latitude: params.lat,
+        longitude: params.lng,
+        speedMs: params.speedMs,
+        batteryPct: params.batteryPct,
+        guardians: params.guardians.slice(0, 5),
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.warn('[AMIRA SOS] Backend trigger failed:', res.status, errText);
+      return null;
+    }
+
+    const data = (await res.json()) as {
+      sosId?: string;
+      shareToken?: string;
+      trackingUrl?: string;
+    };
+    if (!data?.sosId || !data?.shareToken) return null;
+
+    const validTrackingUrl =
+      data.trackingUrl &&
+      !data.trackingUrl.includes('localhost') &&
+      !data.trackingUrl.includes('127.0.0.1')
+        ? data.trackingUrl
+        : `${TRACKING_WEB_BASE_URL}?token=${encodeURIComponent(data.shareToken)}`;
+
+    return {
+      sosId: data.sosId,
+      shareToken: data.shareToken,
+      trackingUrl: validTrackingUrl,
+    };
+  } catch (err) {
+    console.warn('[AMIRA SOS] Backend trigger unreachable, falling back to offline SMS/GPS:', err);
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+export const triggerSOS = async (reason: string) => {
   try {
     let lat: number;
     let lng: number;
+    let speedMs: number | null = null;
     try {
-      const loc = await Location.getCurrentPositionAsync({ 
-        accuracy: Location.Accuracy.High 
+      const loc = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
       });
       lat = loc.coords.latitude;
       lng = loc.coords.longitude;
+      speedMs = loc.coords.speed ?? null;
       await saveLastLocation({ lat, lng });
     } catch {
       const last = await getLastLocation();
@@ -237,88 +416,106 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
       lng = last.lng;
     }
 
-    const numbers = await getNumbers();
+    const guardians = await getGuardians();
+    const numbers = guardians.map((g) => g.phone);
     if (!numbers.length) return;
 
     const user = auth.currentUser;
     const uid = user?.uid || 'unknown';
-    // Start live tracking
-    if (user) await startLiveTracking(uid);
+
+    let batteryPct: number | null = null;
+    try {
+      const lvl = await Battery.getBatteryLevelAsync();
+      if (lvl >= 0) batteryPct = Math.round(lvl * 100);
+    } catch {}
+
+    let idToken: string | null = null;
+    let backendIncident: { sosId: string; shareToken: string; trackingUrl: string } | null = null;
+    const net = await NetInfo.fetch();
+    if (net.isConnected && user) {
+      try {
+        idToken = await user.getIdToken();
+        backendIncident = await triggerBackendIncident({
+          idToken,
+          userName: user.displayName || user.email?.split('@')[0] || 'AMIRA User',
+          userPhone: user.phoneNumber || undefined,
+          reason,
+          lat,
+          lng,
+          speedMs,
+          batteryPct,
+          guardians,
+        });
+      } catch (e) {
+        console.warn('[AMIRA SOS] Token/incident setup warning:', e);
+      }
+    }
+
+    // Start live tracking (Socket.IO /track stream + Firebase RTDB fallback)
+    if (user || backendIncident?.sosId) {
+      await startLiveTracking(uid, {
+        sosId: backendIncident?.sosId ?? null,
+        idToken,
+      });
+    }
     // Start audio evidence
     startAudioEvidence(uid); // don't await — runs in background
 
     const mapsLocationUrl = `https://maps.google.com/?q=${lat},${lng}`;
     const audioStatusLine = '🎙️ Audio evidence recording in progress (5 min)';
 
-    const smsMessage = [
+    const smsLines = [
       `🚨 SOS EMERGENCY! (${reason})`,
       'I need immediate help!',
-      `📍 GPS Location: ${mapsLocationUrl}`,
+      ...(backendIncident?.trackingUrl
+        ? [`📍 Track me LIVE: ${backendIncident.trackingUrl}`]
+        : []),
+      `🗺️ GPS Location: ${mapsLocationUrl}`,
       audioStatusLine,
       '- Sent from AMIRA app',
-    ].join('\n');
+    ];
+    const smsMessage = smsLines.join('\n');
 
-    const whatsappMessage = [
+    const whatsappLines = [
       `🚨 *SOS EMERGENCY!* (${reason})`,
       'I need immediate help!',
-      `📍 *GPS Location:* ${mapsLocationUrl}`,
+      ...(backendIncident?.trackingUrl
+        ? [`📍 *Track me LIVE:* ${backendIncident.trackingUrl}`]
+        : []),
+      `🗺️ *GPS Location:* ${mapsLocationUrl}`,
       audioStatusLine,
       '- Sent from AMIRA app',
-    ].join('\n');
+    ];
+    const whatsappMessage = whatsappLines.join('\n');
 
     // Step 1 — Send SMS first
     await sendSMS(numbers, smsMessage);
 
     // Step 2 — Queue WhatsApp for each guardian
-    const net = await NetInfo.fetch();
-    // REPLACE with:
-if (net.isConnected) {
-  for (const phone of numbers) {
-    await sendWhatsAppMessage(phone, whatsappMessage);
-  }
-}else {
-  for (const phone of numbers) {
-    await addToQueue('SOS', 'WHATSAPP_LOCATION_LINK', phone, {
-      lat,
-      lng,
-      message: whatsappMessage,
-    });
-  }
-}
-
+    if (net.isConnected) {
+      for (const phone of numbers) {
+        await sendWhatsAppMessage(phone, whatsappMessage);
+      }
+    } else {
+      for (const phone of numbers) {
+        await addToQueue('SOS', 'WHATSAPP_LOCATION_LINK', phone, {
+          lat,
+          lng,
+          message: whatsappMessage,
+        });
+      }
+    }
   } catch (e) {
     console.log('SOS error:', e);
   }
 };
 
 const triggerBatteryAlert = async (pct: number) => {
-  try {
-    let locationStr = 'Unavailable';
-    try {
-      const loc = await Location.getCurrentPositionAsync({});
-      locationStr = `https://maps.google.com/?q=${loc.coords.latitude},${loc.coords.longitude}`;
-    } catch {
-      const last = await getLastLocation();
-      if (last) locationStr = `https://maps.google.com/?q=${last.lat},${last.lng}`;
-    }
-    const numbers = await getNumbers();
-    if (!numbers.length) return;
-    const msg = `🔋 Battery Alert!\n${auth.currentUser?.email || 'User'} battery is at ${pct}%\nLocation: ${locationStr}\n- Sent from AMIRA app`;
-    await sendSMS(numbers, msg);
-  } catch (e) {
-    console.log('Battery alert error:', e);
-  }
+  await triggerSOS(`Battery Low ${pct}%`);
 };
 
-const triggerSafeZoneAlert = async (lat: number, lng: number) => {
-  try {
-    const numbers = await getNumbers();
-    if (!numbers.length) return;
-    const msg = `📍 Safe Zone Alert!\n${auth.currentUser?.email || 'User'} has left the safe area!\nCurrent Location: https://maps.google.com/?q=${lat},${lng}\n- Sent from AMIRA app`;
-    await sendSMS(numbers, msg);
-  } catch (e) {
-    console.log('Safe zone alert error:', e);
-  }
+const triggerSafeZoneAlert = async (_lat: number, _lng: number) => {
+  await triggerSOS('Safe Zone Exited');
 };
 
 export const startBackgroundProtection = async () => {

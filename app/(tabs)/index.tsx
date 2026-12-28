@@ -211,11 +211,11 @@ export default function HomeScreen() {
     void startVoiceListening(true);
   }, [startVoiceListening, voiceActive]);
 
-  const sendSOS = useCallback(async () => {
+  const sendSOS = useCallback(async (reason = 'Manual SOS') => {
     setSosStatus('sending');
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     try {
-      await triggerSOS('Manual SOS');
+      await triggerSOS(reason);
       setSosStatus('sent');
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
@@ -229,7 +229,7 @@ export default function HomeScreen() {
     }
   }, [startVoiceListening]);
 
-  const triggerSOSWithCountdown = useCallback(() => {
+  const triggerSOSWithCountdown = useCallback((reason = 'Manual SOS') => {
     if (sosStatusRef.current !== 'idle') return;
     cancelSOS.current = false;
     setSosStatus('countdown');
@@ -244,7 +244,7 @@ export default function HomeScreen() {
       }
       if (count <= 0) {
         if (countdownInterval.current) clearInterval(countdownInterval.current);
-        if (!cancelSOS.current) void sendSOS();
+        if (!cancelSOS.current) void sendSOS(reason);
         else {
           setSosStatus('idle');
           setCountdown(5);
@@ -265,8 +265,8 @@ export default function HomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      setTriggerCallback(() => {
-        if (sosStatusRef.current === 'idle') triggerSOSWithCountdown();
+      setTriggerCallback((reason) => {
+        if (sosStatusRef.current === 'idle') triggerSOSWithCountdown(reason);
       });
     }, [triggerSOSWithCountdown])
   );
@@ -444,7 +444,7 @@ export default function HomeScreen() {
       ExpoSpeechRecognitionModule?.abort();
       setVoiceActive(false);
       Vibration.vibrate([0, 300, 100, 300]);
-      triggerSOSWithCountdown();
+      triggerSOSWithCountdown('Voice Distress');
     }
   });
 
@@ -629,7 +629,7 @@ export default function HomeScreen() {
             accessibilityRole="button"
             accessibilityLabel="Trigger Emergency SOS with 5 second countdown"
             activeOpacity={0.85}
-            onPress={triggerSOSWithCountdown}
+            onPress={() => triggerSOSWithCountdown('Manual SOS')}
             style={styles.outerRing}
           >
             <View style={styles.innerRing}>
