@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   addDoc,
   collection,
@@ -29,6 +30,7 @@ import {
   saveGuardiansOffline,
 } from '../../utils/guardianStorage';
 import { setTriggerCallback, triggerSOS } from '../../utils/backgroundService';
+import { showAlert } from '../../utils/showAlert';
 import { AppTheme, useAppTheme } from '@/constants/theme';
 
 type Guardian = { id: string; name: string; phone: string };
@@ -42,8 +44,15 @@ export default function ProfileScreen() {
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
   const [userName, setUserName] = useState('');
+  const [user, setUser] = useState<User | null>(auth.currentUser);
   const router = useRouter();
-  const user = auth.currentUser;
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsubAuth();
+  }, []);
 
   useEffect(() => {
     setTriggerCallback((reason) => {
@@ -56,8 +65,16 @@ export default function ProfileScreen() {
     if (!user) return;
 
     const loadCached = async () => {
-      const cached = (await getGuardiansOffline()) as Guardian[];
-      if (cached.length > 0) setGuardians(cached);
+      const cached = (await getGuardiansOffline()) as Partial<Guardian>[];
+      if (cached.length > 0) {
+        setGuardians(
+          cached.map((g, idx) => ({
+            id: g.id || `${g.phone || 'guardian'}-${idx}`,
+            name: g.name || 'Guardian',
+            phone: g.phone || '',
+          }))
+        );
+      }
     };
     void loadCached();
 
@@ -79,43 +96,51 @@ export default function ProfileScreen() {
       q,
       async (snap) => {
         const data = snap.docs.map((d) => ({
-          id: d.id,
           ...(d.data() as Omit<Guardian, 'id'>),
+          id: d.id,
         }));
         setGuardians(data);
         await saveGuardiansOffline(data);
       },
       (err) => {
-        console.log('Guardian snapshot error:', err);
+        console.error('Guardian snapshot error:', err);
       }
     );
     return () => unsub();
   }, [user]);
 
   const addGuardian = async () => {
-    if (!name || !phone) {
-      Alert.alert('Error', 'Please enter both name and phone number.');
+    if (!name.trim() || !phone.trim()) {
+      showAlert('Error', 'Please enter both name and phone number.');
       return;
     }
     const digitsOnly = phone.replace(/\D/g, '');
-    const localNumber = digitsOnly.startsWith('91') ? digitsOnly.slice(2) : digitsOnly;
+    const localNumber =
+      digitsOnly.length === 12 && digitsOnly.startsWith('91')
+        ? digitsOnly.slice(2)
+        : digitsOnly;
     if (localNumber.length !== 10) {
-      Alert.alert(
+      showAlert(
         'Error',
         'Please enter a valid 10-digit mobile number (with or without country code 91).'
       );
       return;
     }
     if (guardians.length >= 5) {
-      Alert.alert('Error', 'Maximum 5 guardians allowed.');
+      showAlert('Error', 'Maximum 5 guardians allowed.');
       return;
     }
-    if (!user) return;
+    if (!user) {
+      console.error('[ProfileScreen] Cannot add guardian: auth user is not signed in.');
+      showAlert(
+        'Session Required',
+        'You are not signed in. Please log in again before adding a guardian.'
+      );
+      return;
+    }
 
-    const formattedPhone = phone.startsWith('+') ? phone : `+${phone}`;
+    const formattedPhone = `+91${localNumber}`;
     const trimmedName = name.trim();
-    setName('');
-    setPhone('');
     setLoading(true);
     try {
       await addDoc(collection(db, 'guardians'), {
@@ -123,25 +148,50 @@ export default function ProfileScreen() {
         name: trimmedName,
         phone: formattedPhone,
       });
-    } catch {
-      Alert.alert('Offline', 'Could not save guardian right now. Check connection.');
+      setName('');
+      setPhone('');
+      showAlert('Guardian Added', `${trimmedName} has been saved to your trusted guardians.`);
+    } catch (err: unknown) {
+      const firebaseErr = err as { code?: string; message?: string };
+      console.error(
+        '[ProfileScreen] Failed to save guardian to Firestore:',
+        firebaseErr?.code || 'unknown',
+        firebaseErr?.message || err
+      );
+      showAlert(
+        'Failed to Save Guardian',
+        firebaseErr?.code === 'permission-denied'
+          ? 'Firestore permission denied. Check your Firestore security rules or sign-in state.'
+          : firebaseErr?.message || 'Could not save guardian right now. Please check your connection and try again.'
+      );
     } finally {
       setLoading(false);
     }
   };
 
+  const removeGuardianById = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'guardians', id));
+    } catch (err: unknown) {
+      console.error('[ProfileScreen] Failed to remove guardian:', err);
+      showAlert('Error', 'Could not remove guardian. Check connection.');
+    }
+  };
+
   const deleteGuardian = (id: string) => {
+    if (Platform.OS === 'web') {
+      if (window.confirm('Remove Guardian\nAre you sure?')) {
+        void removeGuardianById(id);
+      }
+      return;
+    }
     Alert.alert('Remove Guardian', 'Are you sure?', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
         style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteDoc(doc(db, 'guardians', id));
-          } catch {
-            Alert.alert('Error', 'Could not remove guardian. Check connection.');
-          }
+        onPress: () => {
+          void removeGuardianById(id);
         },
       },
     ]);
@@ -236,8 +286,8 @@ export default function ProfileScreen() {
             No guardians yet. Add up to 5 trusted contacts.
           </Text>
         ) : (
-          guardians.map((item) => (
-            <View key={item.id} style={styles.card}>
+          guardians.map((item, index) => (
+            <View key={item.id || `${item.phone}-${index}`} style={styles.card}>
               <View style={styles.cardAvatar}>
                 <Text style={styles.cardAvatarText}>
                   {item.name.charAt(0).toUpperCase()}

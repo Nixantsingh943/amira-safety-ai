@@ -25,10 +25,6 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import {
-  ExpoSpeechRecognitionModule,
-  useSpeechRecognitionEvent,
-} from 'expo-speech-recognition';
 
 import { auth, db } from '../../config/firebase';
 import {
@@ -43,7 +39,48 @@ import {
   triggerSOS,
 } from '../../utils/backgroundService';
 import { retryQueue, sendWhatsAppMessage } from '../../utils/sosQueue';
+import { showAlert } from '../../utils/showAlert';
 import { AppTheme, useAppTheme } from '@/constants/theme';
+
+type SpeechRecognitionResultEvent = {
+  results?: { transcript?: string }[];
+};
+
+type SpeechRecognitionErrorEvent = {
+  error?: string;
+};
+
+type SpeechRecognitionHook = {
+  (eventName: 'result', listener: (event: SpeechRecognitionResultEvent) => void): void;
+  (eventName: 'end', listener: () => void): void;
+  (eventName: 'error', listener: (event: SpeechRecognitionErrorEvent) => void): void;
+};
+
+type SpeechRecognitionModuleLike = {
+  requestPermissionsAsync: () => Promise<{ granted: boolean }>;
+  start: (options: Record<string, unknown>) => void;
+  abort: () => void;
+};
+
+let ExpoSpeechRecognitionModule: SpeechRecognitionModuleLike | null = null;
+const noopSpeechRecognitionEvent: SpeechRecognitionHook = () => {};
+let useSpeechRecognitionEvent: SpeechRecognitionHook = noopSpeechRecognitionEvent;
+
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const speechPkg = require('expo-speech-recognition') as {
+    ExpoSpeechRecognitionModule?: SpeechRecognitionModuleLike;
+    useSpeechRecognitionEvent?: SpeechRecognitionHook;
+  };
+  if (speechPkg?.ExpoSpeechRecognitionModule) {
+    ExpoSpeechRecognitionModule = speechPkg.ExpoSpeechRecognitionModule;
+  }
+  if (typeof speechPkg?.useSpeechRecognitionEvent === 'function') {
+    useSpeechRecognitionEvent = speechPkg.useSpeechRecognitionEvent;
+  }
+} catch (err) {
+  console.warn('[HomeScreen] expo-speech-recognition unavailable in Expo Go:', err);
+}
 
 const SAFE_ZONE_RADIUS_METERS = 500;
 const { width } = Dimensions.get('window');
@@ -122,10 +159,26 @@ export default function HomeScreen() {
   }));
 
   // ── Voice Listener ─────────────────────────────────────────────────────
-  const startVoiceListening = useCallback(async () => {
+  const startVoiceListening = useCallback(async (userInitiated = false) => {
+    if (!ExpoSpeechRecognitionModule) {
+      setVoiceActive(false);
+      if (userInitiated) {
+        showAlert(
+          'Voice Trigger Unavailable',
+          'Live voice keyword detection ("help" / "bachao") is not supported in Expo Go. Use the SOS button, Shake, or Fall triggers — or run a development build.'
+        );
+      }
+      return;
+    }
     try {
       const result = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if (!result.granted) {
+        if (userInitiated) {
+          showAlert(
+            'Permission Needed',
+            'Please allow microphone and speech recognition permissions to enable Voice SOS.'
+          );
+        }
         return;
       }
       ExpoSpeechRecognitionModule.start({
@@ -139,8 +192,24 @@ export default function HomeScreen() {
       setVoiceActive(true);
     } catch {
       setVoiceActive(false);
+      if (userInitiated) {
+        showAlert('Voice Unavailable', 'Could not start speech recognition on this device.');
+      }
     }
   }, []);
+
+  const handleVoicePress = useCallback(() => {
+    if (!ExpoSpeechRecognitionModule) {
+      void startVoiceListening(true);
+      return;
+    }
+    if (voiceActive) {
+      ExpoSpeechRecognitionModule.abort();
+      setVoiceActive(false);
+      return;
+    }
+    void startVoiceListening(true);
+  }, [startVoiceListening, voiceActive]);
 
   const sendSOS = useCallback(async () => {
     setSosStatus('sending');
@@ -239,7 +308,9 @@ export default function HomeScreen() {
         const q = query(collection(db, 'guardians'), where('uid', '==', user.uid));
         const snap = await getDocs(q);
         if (!snap.empty) {
-          await saveGuardiansOffline(snap.docs.map((d) => d.data()));
+          await saveGuardiansOffline(
+            snap.docs.map((d) => ({ ...d.data(), id: d.id }))
+          );
         }
       } catch (e) {
         console.log('Guardian cache error:', e);
@@ -361,7 +432,7 @@ export default function HomeScreen() {
     if (!authReady) return;
     void startVoiceListening();
     return () => {
-      ExpoSpeechRecognitionModule.abort();
+      ExpoSpeechRecognitionModule?.abort();
     };
   }, [authReady, startVoiceListening]);
 
@@ -370,7 +441,7 @@ export default function HomeScreen() {
     const transcript = event.results?.[0]?.transcript?.toLowerCase() || '';
     const triggered = VOICE_KEYWORDS.some((keyword) => transcript.includes(keyword));
     if (triggered && sosStatusRef.current === 'idle') {
-      ExpoSpeechRecognitionModule.abort();
+      ExpoSpeechRecognitionModule?.abort();
       setVoiceActive(false);
       Vibration.vibrate([0, 300, 100, 300]);
       triggerSOSWithCountdown();
@@ -473,7 +544,11 @@ export default function HomeScreen() {
 
       {/* Telemetry Status Cards */}
       <View style={styles.statusRow}>
-        <View
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Toggle voice SOS listener"
+          activeOpacity={0.75}
+          onPress={handleVoicePress}
           style={[
             styles.chip,
             {
@@ -489,7 +564,7 @@ export default function HomeScreen() {
             color={voiceActive ? theme.colors.safe : theme.colors.textMuted}
           />
           <Text style={styles.chipText}>{voiceActive ? 'Voice On' : 'Voice Off'}</Text>
-        </View>
+        </TouchableOpacity>
 
         <View
           style={[
@@ -572,7 +647,13 @@ export default function HomeScreen() {
             </View>
             <Text style={styles.triggerLabel}>SHAKE</Text>
           </View>
-          <View style={styles.triggerItem}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Voice SOS trigger"
+            activeOpacity={0.75}
+            onPress={handleVoicePress}
+            style={styles.triggerItem}
+          >
             <View style={styles.triggerIconWrap}>
               <Ionicons
                 name="mic-outline"
@@ -581,7 +662,7 @@ export default function HomeScreen() {
               />
             </View>
             <Text style={styles.triggerLabel}>VOICE</Text>
-          </View>
+          </TouchableOpacity>
           <View style={styles.triggerItem}>
             <View style={styles.triggerIconWrap}>
               <Ionicons name="trending-down-outline" size={18} color={theme.colors.brand} />

@@ -182,22 +182,30 @@ export const startAudioEvidence = async (uid: string): Promise<string | null> =>
           'https://api.cloudinary.com/v1_1/YOUR_CLOUD_NAME/raw/upload',
           { method: 'POST', body: formData }
         );
-        const data = await response.json();
-        const audioUrl = data.secure_url;
+        if (!response.ok) {
+          console.warn('[AMIRA] Audio upload failed with status:', response.status);
+          return;
+        }
+        const data = (await response.json()) as { secure_url?: unknown };
+        const audioUrl =
+          typeof data?.secure_url === 'string' && data.secure_url.trim().length > 0
+            ? data.secure_url.trim()
+            : undefined;
+
+        if (!audioUrl) {
+          console.warn('[AMIRA] Audio upload did not return a secure_url; skipping SMS link.');
+          return;
+        }
 
         console.log('✅ Audio uploaded:', audioUrl);
 
-      
-        // REPLACE with — send SMS with audio link instead of WhatsApp:
-const numbers = await getNumbers();
-if (numbers.length > 0) {
-  const audioMessage = `🚨 AMIRA Audio Evidence: ${audioUrl}`;
-  
-  // Use SMS — works reliably in background after 2 mins
-  await sendSMS(numbers, audioMessage);
-  
-  console.log('✅ Audio evidence link sent via SMS to all guardians');
-}
+        // Send SMS with audio link when available
+        const numbers = await getNumbers();
+        if (numbers.length > 0) {
+          const audioMessage = `🚨 AMIRA Audio Evidence: ${audioUrl}`;
+          await sendSMS(numbers, audioMessage);
+          console.log('✅ Audio evidence link sent via SMS to all guardians');
+        }
       } catch (e) {
         console.log('Audio upload error:', e);
       }
@@ -233,18 +241,30 @@ if (numbers.length > 0) {
     if (!numbers.length) return;
 
     const user = auth.currentUser;
-const uid = user?.uid || 'unknown';
-// Start live tracking
-if (user) await startLiveTracking(uid);
-// Start audio evidence
-startAudioEvidence(uid); // don't await — runs in background
-console.log('UID:', uid); 
+    const uid = user?.uid || 'unknown';
+    // Start live tracking
+    if (user) await startLiveTracking(uid);
+    // Start audio evidence
+    startAudioEvidence(uid); // don't await — runs in background
 
-const trackingLink = `https://amira-22213.web.app/track/?uid=${uid}`;
-const staticLocation = `https://maps.google.com/?q=${lat},${lng}`;
+    const mapsLocationUrl = `https://maps.google.com/?q=${lat},${lng}`;
+    const audioStatusLine = '🎙️ Audio evidence recording in progress (5 min)';
 
-const smsMessage = `🚨 SOS EMERGENCY! (${reason})\nI need immediate help!\n📍 Track me LIVE: ${trackingLink}\n(Static: ${staticLocation})\n- Sent from AMIRA app`;
-const whatsappMessage = `🚨 *SOS EMERGENCY!* (${reason})\nI need immediate help!\n📍 *Track me LIVE:* ${trackingLink}\n- Sent from AMIRA app`;
+    const smsMessage = [
+      `🚨 SOS EMERGENCY! (${reason})`,
+      'I need immediate help!',
+      `📍 GPS Location: ${mapsLocationUrl}`,
+      audioStatusLine,
+      '- Sent from AMIRA app',
+    ].join('\n');
+
+    const whatsappMessage = [
+      `🚨 *SOS EMERGENCY!* (${reason})`,
+      'I need immediate help!',
+      `📍 *GPS Location:* ${mapsLocationUrl}`,
+      audioStatusLine,
+      '- Sent from AMIRA app',
+    ].join('\n');
 
     // Step 1 — Send SMS first
     await sendSMS(numbers, smsMessage);

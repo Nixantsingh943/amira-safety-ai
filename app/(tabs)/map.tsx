@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import MapView, { Marker, Polyline, UrlTile } from 'react-native-maps';
+import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import * as Location from 'expo-location';
 import * as SMS from 'expo-sms';
 import { Ionicons } from '@expo/vector-icons';
@@ -33,6 +33,243 @@ type Place = {
 };
 
 type Coord = { latitude: number; longitude: number };
+
+const DEFAULT_REGION = {
+  latitude: 28.6139,
+  longitude: 77.209,
+  latitudeDelta: 0.05,
+  longitudeDelta: 0.05,
+};
+
+const CARTO_DARK_TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png?key=cb1_5we8_1_ef0d701bf11fa14481b5445c';
+const CARTO_VOYAGER_TILE_URL = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=cb1_5we8_1_ef0d701bf11fa14481b5445c';
+
+function buildLeafletHtml(tileUrl: string, backgroundHex: string, isDark: boolean): string {
+  const safeBg = backgroundHex;
+  const attrBg = isDark ? 'rgba(17, 24, 39, 0.78)' : 'rgba(255, 255, 255, 0.86)';
+  const attrColor = isDark ? '#94A3B8' : '#475569';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body, #map {
+      width: 100%;
+      height: 100%;
+      background: ${safeBg};
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .leaflet-bottom.leaflet-right {
+      bottom: 78px;
+      right: 10px;
+    }
+    .leaflet-control-attribution {
+      background: ${attrBg} !important;
+      color: ${attrColor} !important;
+      border-radius: 6px;
+      padding: 2px 6px !important;
+      font-size: 10px !important;
+      backdrop-filter: blur(6px);
+    }
+    .leaflet-control-attribution a {
+      color: #06B6D4 !important;
+      text-decoration: none;
+    }
+    .amira-user-wrap {
+      position: relative;
+      width: 28px;
+      height: 28px;
+    }
+    .amira-user-pulse {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: rgba(239, 68, 68, 0.35);
+      animation: amiraPulse 1.8s ease-out infinite;
+    }
+    .amira-user-dot {
+      position: absolute;
+      top: 7px;
+      left: 7px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #EF4444;
+      border: 2.5px solid #FFFFFF;
+      box-shadow: 0 0 10px rgba(239, 68, 68, 0.8);
+    }
+    @keyframes amiraPulse {
+      0% { transform: scale(0.75); opacity: 0.9; }
+      100% { transform: scale(1.9); opacity: 0; }
+    }
+    .amira-dest-pin {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #F59E0B;
+      border: 3px solid #FFFFFF;
+      box-shadow: 0 2px 10px rgba(245, 158, 11, 0.75);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script>
+    (function () {
+      var map = L.map('map', {
+        zoomControl: false,
+        attributionControl: true
+      }).setView([${DEFAULT_REGION.latitude}, ${DEFAULT_REGION.longitude}], 13);
+
+      var tileLayer = L.tileLayer('${tileUrl}', {
+        attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+        subdomains: 'abcd',
+        maxNativeZoom: 18,
+        maxZoom: 20
+      });
+
+      tileLayer.on('tileerror', function (ev) {
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'tileerror',
+            url: ev && ev.tile ? ev.tile.src : 'unknown'
+          }));
+        }
+      });
+
+      tileLayer.addTo(map);
+
+      var userMarker = null;
+      var destMarker = null;
+      var routeLayer = null;
+      var placesLayer = L.layerGroup().addTo(map);
+      var centeredOnce = false;
+      var lastRouteKey = '';
+
+      var userIcon = L.divIcon({
+        className: '',
+        html: '<div class="amira-user-wrap"><div class="amira-user-pulse"></div><div class="amira-user-dot"></div></div>',
+        iconSize: [28, 28],
+        iconAnchor: [14, 14]
+      });
+
+      var destIcon = L.divIcon({
+        className: '',
+        html: '<div class="amira-dest-pin"></div>',
+        iconSize: [18, 18],
+        iconAnchor: [9, 9]
+      });
+
+      window.amiraMap = {
+        focusUser: function (lat, lng) {
+          if (typeof lat === 'number' && typeof lng === 'number') {
+            map.setView([lat, lng], 16, { animate: true });
+          } else if (userMarker) {
+            map.setView(userMarker.getLatLng(), 16, { animate: true });
+          }
+        },
+        sync: function (state) {
+          if (!state) return;
+
+          if (state.userLocation) {
+            var uLatLng = [state.userLocation.latitude, state.userLocation.longitude];
+            if (!userMarker) {
+              userMarker = L.marker(uLatLng, { icon: userIcon, zIndexOffset: 500 })
+                .bindPopup('You are here')
+                .addTo(map);
+            } else {
+              userMarker.setLatLng(uLatLng);
+            }
+            if (!centeredOnce && !state.destCoord && (!state.routeLatLngs || state.routeLatLngs.length === 0)) {
+              centeredOnce = true;
+              map.setView(uLatLng, 15, { animate: true });
+            }
+          }
+
+          if (state.destCoord) {
+            var dLatLng = [state.destCoord.latitude, state.destCoord.longitude];
+            if (!destMarker) {
+              destMarker = L.marker(dLatLng, { icon: destIcon, zIndexOffset: 450 })
+                .bindPopup(state.destLabel || 'Destination')
+                .addTo(map);
+            } else {
+              destMarker.setLatLng(dLatLng).setPopupContent(state.destLabel || 'Destination');
+            }
+          } else if (destMarker) {
+            map.removeLayer(destMarker);
+            destMarker = null;
+          }
+
+          var routePts = Array.isArray(state.routeLatLngs) ? state.routeLatLngs : [];
+          if (routeLayer) {
+            map.removeLayer(routeLayer);
+            routeLayer = null;
+          }
+          if (routePts.length > 0) {
+            routeLayer = L.polyline(routePts, {
+              color: '#06B6D4',
+              weight: 5,
+              opacity: 0.9,
+              lineCap: 'round',
+              lineJoin: 'round'
+            }).addTo(map);
+          }
+
+          placesLayer.clearLayers();
+          if (Array.isArray(state.places)) {
+            state.places.forEach(function (p) {
+              var color = p.type === 'police' ? '#06B6D4' : '#10B981';
+              var marker = L.circleMarker([p.lat, p.lon], {
+                radius: 8,
+                color: '#FFFFFF',
+                weight: 2,
+                fillColor: color,
+                fillOpacity: 0.95
+              });
+              marker.bindPopup('<b>' + String(p.name || '') + '</b>' + (p.phone ? '<br/>' + String(p.phone) : ''));
+              marker.addTo(placesLayer);
+            });
+          }
+
+          var routeKey = (state.destCoord ? state.destCoord.latitude + ',' + state.destCoord.longitude : '') + '|' + routePts.length;
+          if (routeKey !== '|' && routeKey !== lastRouteKey) {
+            lastRouteKey = routeKey;
+            var boundPts = [];
+            if (state.userLocation) {
+              boundPts.push([state.userLocation.latitude, state.userLocation.longitude]);
+            }
+            if (state.destCoord) {
+              boundPts.push([state.destCoord.latitude, state.destCoord.longitude]);
+            }
+            routePts.forEach(function (pt) { boundPts.push(pt); });
+            if (boundPts.length >= 2) {
+              map.fitBounds(L.latLngBounds(boundPts), {
+                paddingTopLeft: [48, 110],
+                paddingBottomRight: [48, 120],
+                maxZoom: 16,
+                animate: true
+              });
+            } else if (boundPts.length === 1) {
+              map.setView(boundPts[0], 15, { animate: true });
+            }
+          }
+        }
+      };
+
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ready' }));
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
 
 interface NominatimResult {
   place_id?: number;
@@ -69,7 +306,8 @@ export default function MapScreen() {
   const [timerMinutes, setTimerMinutes] = useState('15');
   const [sosTriggered, setSosTriggered] = useState(false);
 
-  const mapRef = useRef<MapView>(null);
+  const webViewRef = useRef<WebView>(null);
+  const webViewReady = useRef(false);
   const walkTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const walkEndTime = useRef<number | null>(null);
 
@@ -82,20 +320,36 @@ export default function MapScreen() {
 
   useEffect(() => {
     let subscriber: Location.LocationSubscription | null = null;
+    const updateUserCoord = (coords: Coord) => {
+      setLocation(coords);
+    };
+
     (async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== 'granted') {
+          console.warn('[AMIRA Map] Location permission denied:', status);
           setErrorMsg('Permission denied. Please allow location access.');
           return;
+        }
+        const cached = await Location.getLastKnownPositionAsync();
+        if (cached?.coords) {
+          updateUserCoord({
+            latitude: cached.coords.latitude,
+            longitude: cached.coords.longitude,
+          });
         }
         subscriber = await Location.watchPositionAsync(
           { accuracy: Location.Accuracy.High, timeInterval: 3000, distanceInterval: 5 },
           (loc) => {
-            setLocation(loc.coords);
+            updateUserCoord({
+              latitude: loc.coords.latitude,
+              longitude: loc.coords.longitude,
+            });
           }
         );
-      } catch {
+      } catch (err) {
+        console.error('[AMIRA Map] Location watch error:', err);
         setErrorMsg('Unable to start GPS tracking. Enable device location services.');
       }
     })();
@@ -109,54 +363,77 @@ export default function MapScreen() {
     if (!destination.trim()) return;
     try {
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(destination)}&format=json&limit=5`,
+        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(destination.trim())}&format=json&limit=5`,
         { headers: { 'User-Agent': 'AmiraApp/1.0' } }
       );
+      if (!res.ok) {
+        console.error('[AMIRA Map] Nominatim search failed:', res.status);
+        Alert.alert('Search Error', 'Destination search service returned an error.');
+        return;
+      }
       const data = (await res.json()) as NominatimResult[];
       setSearchResults(data);
-    } catch {
+      if (data.length === 0) {
+        Alert.alert('No Results', 'No matching locations found. Try a more specific name.');
+      }
+    } catch (err) {
+      console.error('[AMIRA Map] Nominatim search error:', err);
       Alert.alert('Error', 'Could not search location. Check internet.');
     }
   };
 
   const fetchRoute = async (dest: Coord) => {
-    if (!location) return;
+    if (!location) {
+      console.warn('[AMIRA Map] Cannot fetch OSRM route yet: user location not resolved.');
+      return;
+    }
+    const url = `https://router.project-osrm.org/route/v1/foot/${location.longitude},${location.latitude};${dest.longitude},${dest.latitude}?overview=full&geometries=geojson`;
     try {
-      const res = await fetch(
-        `https://router.project-osrm.org/route/v1/foot/${location.longitude},${location.latitude};${dest.longitude},${dest.latitude}?overview=full&geometries=geojson`
-      );
+      const res = await fetch(url);
+      if (!res.ok) {
+        console.error('[AMIRA Map] OSRM route HTTP error:', res.status);
+        Alert.alert('Route Error', 'Could not calculate walking route.');
+        return;
+      }
       const data = (await res.json()) as {
+        code?: string;
         routes?: {
           duration: number;
-          geometry: { coordinates: number[][] };
+          geometry: { coordinates: [number, number][] };
         }[];
       };
       if (data.routes && data.routes.length > 0) {
-        const coords = data.routes[0].geometry.coordinates.map((c) => ({
-          latitude: c[1],
-          longitude: c[0],
+        // OSRM GeoJSON returns [longitude, latitude]; convert to { latitude, longitude }
+        const coords = data.routes[0].geometry.coordinates.map(([lon, lat]) => ({
+          latitude: lat,
+          longitude: lon,
         }));
+        console.log(
+          `[AMIRA Map] OSRM route ready: ${coords.length} points, ~${Math.ceil(data.routes[0].duration / 60)} min`
+        );
         setRouteCoords(coords);
         const mins = Math.ceil(data.routes[0].duration / 60);
         setTimerMinutes(String(mins + 5));
+      } else {
+        console.warn('[AMIRA Map] OSRM returned no routes:', data.code);
+        setRouteCoords([location, dest]);
       }
-    } catch {
+    } catch (err) {
+      console.error('[AMIRA Map] OSRM route fetch error:', err);
       Alert.alert('Error', 'Could not calculate route.');
     }
   };
 
   const selectDestination = async (item: NominatimResult) => {
     const coord = { latitude: parseFloat(item.lat), longitude: parseFloat(item.lon) };
+    if (Number.isNaN(coord.latitude) || Number.isNaN(coord.longitude)) {
+      console.error('[AMIRA Map] Invalid destination coordinates:', item);
+      return;
+    }
     setDestCoord(coord);
     setDestination(item.display_name.split(',')[0]);
     setSearchResults([]);
     await fetchRoute(coord);
-    if (location) {
-      mapRef.current?.fitToCoordinates([location, coord], {
-        edgePadding: { top: 80, right: 40, bottom: 150, left: 40 },
-        animated: true,
-      });
-    }
   };
 
   const startSafeWalk = () => {
@@ -315,16 +592,49 @@ export default function MapScreen() {
   };
 
   const goToMyLocation = () => {
-    if (location && mapRef.current) {
-      mapRef.current.animateToRegion(
-        {
-          latitude: location.latitude,
-          longitude: location.longitude,
-          latitudeDelta: 0.005,
-          longitudeDelta: 0.005,
-        },
-        1000
+    if (location) {
+      webViewRef.current?.injectJavaScript(
+        `window.amiraMap && window.amiraMap.focusUser(${location.latitude}, ${location.longitude}); true;`
       );
+    } else {
+      webViewRef.current?.injectJavaScript(
+        `window.amiraMap && window.amiraMap.focusUser(); true;`
+      );
+    }
+  };
+
+  const syncMapState = useCallback(() => {
+    if (!webViewReady.current) return;
+    // Convert { latitude, longitude } objects to Leaflet [latitude, longitude] tuples
+    const routeLatLngs = routeCoords.map((pt) => [pt.latitude, pt.longitude] as [number, number]);
+    const payload = JSON.stringify({
+      userLocation: location,
+      destCoord,
+      destLabel: destination || 'Destination',
+      routeLatLngs,
+      places,
+    });
+    webViewRef.current?.injectJavaScript(
+      `window.amiraMap && window.amiraMap.sync(${payload}); true;`
+    );
+  }, [destCoord, destination, location, places, routeCoords]);
+
+  useEffect(() => {
+    syncMapState();
+  }, [syncMapState]);
+
+  const handleWebViewMessage = (event: WebViewMessageEvent) => {
+    try {
+      const msg = JSON.parse(event.nativeEvent.data) as { type?: string; url?: string };
+      if (msg.type === 'ready') {
+        console.log('[AMIRA Map] Leaflet WebView ready (CARTO tiles)');
+        webViewReady.current = true;
+        syncMapState();
+      } else if (msg.type === 'tileerror') {
+        console.warn('[AMIRA Map] CARTO tile error:', msg.url);
+      }
+    } catch {
+      // Ignore unrelated messages
     }
   };
 
@@ -334,6 +644,13 @@ export default function MapScreen() {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
+  const isDark = theme.mode === 'dark';
+  const tileUrl = isDark ? CARTO_DARK_TILE_URL : CARTO_VOYAGER_TILE_URL;
+  const leafletHtml = useMemo(
+    () => buildLeafletHtml(tileUrl, theme.colors.background, isDark),
+    [isDark, theme.colors.background, tileUrl]
+  );
+
   if (errorMsg) {
     return (
       <View style={styles.container}>
@@ -342,68 +659,37 @@ export default function MapScreen() {
     );
   }
 
-  if (!location) {
-    return (
-      <View style={styles.container}>
-        <ActivityIndicator size="large" color={theme.colors.brand} />
-        <Text style={styles.sub}>Getting your live location...</Text>
-      </View>
-    );
-  }
-
-  const tileUrl =
-    theme.mode === 'dark'
-      ? 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png'
-      : 'https://cartodb-basemaps-a.global.ssl.fastly.net/light_all/{z}/{x}/{y}.png';
-
   return (
     <View style={styles.mapContainer}>
-      <MapView
-        ref={mapRef}
+      <WebView
+        ref={webViewRef}
         style={styles.map}
-        showsUserLocation
-        showsMyLocationButton={false}
-        initialRegion={{
-          latitude: location.latitude,
-          longitude: location.longitude,
-          latitudeDelta: 0.005,
-          longitudeDelta: 0.005,
+        originWhitelist={['*']}
+        source={{ html: leafletHtml }}
+        javaScriptEnabled={true}
+        domStorageEnabled={true}
+        mixedContentMode="always"
+        onMessage={handleWebViewMessage}
+        onLoadEnd={() => {
+          webViewReady.current = true;
+          syncMapState();
         }}
-        mapType="none"
-      >
-        <UrlTile urlTemplate={tileUrl} maximumZ={19} flipY={false} />
-        <Marker coordinate={location} title="You are here" pinColor={theme.colors.sos} />
-        {destCoord && (
-          <Marker
-            coordinate={destCoord}
-            title="Destination"
-            pinColor={theme.colors.brandSecondary}
-          />
-        )}
-        {routeCoords.length > 0 && (
-          <Polyline
-            coordinates={routeCoords}
-            strokeColor={theme.colors.brand}
-            strokeWidth={5}
-          />
-        )}
-        {places.map((place) => (
-          <Marker
-            key={place.id}
-            coordinate={{ latitude: place.lat, longitude: place.lon }}
-            title={place.name}
-            pinColor={
-              place.type === 'police' ? theme.colors.brand : theme.colors.safe
-            }
-          />
-        ))}
-      </MapView>
+        onError={(syntheticEvent) => {
+          console.error('[AMIRA Map] WebView error:', syntheticEvent.nativeEvent);
+        }}
+      />
 
       {/* Top Glass Live Status Pill */}
       <SafeAreaView style={styles.topFloatingWrap} edges={['top']} pointerEvents="box-none">
         <View style={styles.badge}>
-          <View style={styles.liveDot} />
-          <Text style={styles.badgeText}>LIVE GPS COMMAND</Text>
+          {location ? (
+            <View style={styles.liveDot} />
+          ) : (
+            <ActivityIndicator size="small" color={theme.colors.brand} />
+          )}
+          <Text style={styles.badgeText}>
+            {location ? 'LIVE GPS COMMAND' : 'LOCATING GPS...'}
+          </Text>
         </View>
 
         {walkActive && (
@@ -650,8 +936,17 @@ const createStyles = (theme: AppTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    mapContainer: { flex: 1, backgroundColor: theme.colors.background },
-    map: { flex: 1, width: '100%' },
+    mapContainer: {
+      flex: 1,
+      width: '100%',
+      height: '100%',
+      backgroundColor: theme.colors.background,
+    },
+    map: {
+      ...StyleSheet.absoluteFillObject,
+      width: '100%',
+      height: '100%',
+    },
     sub: { color: theme.colors.textSecondary, marginTop: 12, fontSize: 15 },
     error: {
       color: theme.colors.sos,
@@ -766,6 +1061,22 @@ const createStyles = (theme: AppTheme) =>
       justifyContent: 'center',
     },
     callBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+    attributionPill: {
+      position: 'absolute',
+      bottom: 80,
+      right: 16,
+      backgroundColor: theme.colors.glass,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: theme.radii.sm,
+    },
+    attributionText: {
+      color: theme.colors.textMuted,
+      fontSize: 10,
+      fontWeight: '500',
+    },
     bottomBar: {
       position: 'absolute',
       bottom: 24,
