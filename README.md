@@ -251,4 +251,10 @@ firebase deploy --only hosting
 
 ---
 
-*Built with ❤️ for women's safety.*
+## App Preview
+
+![AMIRA Mobile App Showcase](docs/AMIRA-Preview.png)
+
+---
+
+*Intelligent protection. Zero friction. Always on.*
