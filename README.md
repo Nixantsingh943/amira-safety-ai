@@ -12,9 +12,28 @@
 [![Firebase](https://img.shields.io/badge/Firebase-Auth%20%7C%20Firestore%20%7C%20RTDB%20%7C%20Storage-FFCA28?logo=firebase&logoColor=black)](https://firebase.google.com/)
 [![Multi-Agent AI](https://img.shields.io/badge/AI-Multi--Agent%20Incident%20Commander-6366F1)](./docs/AGENT_ARCHITECTURE.md)
 
-🔗 [Live Guardian Dashboard & Judge Sandbox](https://amira-22213.web.app/track/)  •  🎥 [2-Min Technical Walkthrough Video](YOUR_DEMO_VIDEO_URL)  •  🏗️ [Multi-Agent Architecture Docs](./docs/AGENT_ARCHITECTURE.md)
+🔗 [Live Guardian Dashboard & Judge Sandbox](https://amira-22213.web.app/track/)  •  🎥 [Demo Video (4:05)](https://youtu.be/zS6-rvfkAZc)  •  📱 [Android APK (v1.0.0)](https://github.com/Nixantsingh943/amira-safety-ai/releases/tag/v1.0.0)  •  🏗️ [Multi-Agent Architecture Docs](./docs/AGENT_ARCHITECTURE.md)
 
 **AMIRA** combines a cross-platform React Native (Expo Router + TypeScript) mobile safety app with an autonomous **Multi-Agent Incident Commander** backend (`amira-backend/src/agents/`), a geohash-cached spatial routing & encrypted audio forensics pipeline, and a real-time dark-mode **Guardian Command & Live Agent Trace** web dashboard (`public/track/`).
+
+---
+
+## 🎬 Demo & Live Links
+
+- **Demo Video (4:05):** https://youtu.be/zS6-rvfkAZc
+- **Live Guardian Command Panel & Judge Sandbox:** https://amira-22213.web.app/track/
+- **Android Demo APK:** [Download AMIRA v1.0.0 APK (GitHub Releases)](https://github.com/Nixantsingh943/amira-safety-ai/releases/tag/v1.0.0)
+
+---
+
+## 🔐 Tokenized Architecture Overview
+
+1. **Mobile App (User):** Multi-modal SOS triggers (one-tap Shield, persistent SOS tab, Shake/Fall sensors, Voice distress, Safe Walk expiry, `≤ 20%` Battery, Geofence exit), a 5-second accidental-cancel countdown, Firebase ID Token + `Idempotency-Key` request (`POST /v1/incidents/trigger`), and a 6-second bounded offline fallback to direct SMS + queued WhatsApp alerts.
+2. **Multi-Agent Backend (Render):** `Commander` → `TriageAgent` → `DispatchAgent` (exponential backoff failover: SMS → WhatsApp → Voice call + Safe Haven POIs) → `ForensicAgent` (Cloudinary 5-min `.m4a` audio + SHA-256 `%PDF-1.3` forensic report stored in Redis).
+3. **Tokenized Access Layer:** Generates a unique, cryptographically random per-incident link (`https://amira-22213.web.app/track/?token=<secure_incident_token>`) — **zero app install or guardian login required**.
+4. **Guardian Command Panel:** Live dark-mode Leaflet map, real-time telemetry (Battery, GPS Signal, Speed/Heading, Elapsed Time), live **🤖 Agent Trace**, direct actions (**Call User**, **Call 112**, **Directions**, **Share Link**), and **🎙️ Audio & PDF** export.
+
+![AMIRA Tokenized Architecture & Workflow](docs/AMIRA-Tokenized-Workflow.png)
 
 ---
 
@@ -61,11 +80,11 @@ Built for mission-critical reliability in [`amira-backend/src/agents/`](./amira-
 - **Resilient Alert Queue (`utils/sosQueue.ts`):** Dispatches SMS via `expo-sms` and WhatsApp alerts, persisting failed WhatsApp deliveries in `AsyncStorage` (`sos_message_queue`) for automatic retry on `NetInfo` reconnect. Backend `POST /v1/incidents/trigger` and `/v1/sos/trigger` trigger the multi-agent `Commander` pipeline with `Idempotency-Key` deduplication.
 
 ### Live Location Tracking & Guardian Web Dashboard
-- **Mobile & Backend Streaming:** Mobile client writes live GPS (`locations/${uid}` in Firebase RTDB via `utils/backgroundService.ts`), while `amira-backend/src/sockets/locationGateway.ts` provides a horizontally scalable Socket.io `/track` namespace (with `@socket.io/redis-adapter`) supporting `location:emit`, `location:snapshot`, `location:update`, `agent:trace`, and `incident:state`.
-- **Dark-Mode Guardian Console (`public/track/index.html`):** Mobile-responsive Leaflet dark map with live route trail, pulsing user marker, telemetry chips (Battery %, GPS Signal, Speed/Heading, Heartbeat), high-contrast quick actions (**Call User**, **Call 112**, **Directions**, **Share Link**), and the collapsible **🤖 Agent Trace** + **🎙️ Audio & PDF** drawer.
+- **Mobile & Backend Streaming:** Mobile client triggers `POST /v1/incidents/trigger` and streams live GPS/telemetry (`location:emit` every 5s via `socket.io-client`) alongside a Firebase RTDB fallback (`locations/${uid}` in `utils/backgroundService.ts`), while `amira-backend/src/sockets/locationGateway.ts` provides a horizontally scalable Socket.io `/track` namespace (with `@socket.io/redis-adapter`) supporting `location:snapshot`, `location:update`, `agent:trace`, and `incident:state`.
+- **Dark-Mode Guardian Console (`public/track/index.html`):** Mobile-responsive Leaflet dark map with live route trail, pulsing user marker, telemetry chips (Battery %, GPS Signal, Speed/Heading, Elapsed Time), REST polling fallback, high-contrast quick actions (**Call User**, **Call 112**, **Directions**, **Share Link**), and the collapsible **🤖 Agent Trace** + **🎙️ Audio & PDF** drawer.
 
 ### Forensic Audio Evidence & AI Reporting
-- **Mobile Audio Capture (`utils/backgroundService.ts`):** Automatically records `HIGH_QUALITY` `.m4a` audio via `expo-av` on SOS trigger and dispatches the evidence link via SMS.
+- **Mobile Audio Capture & Finalization (`utils/backgroundService.ts`):** Automatically records 5-minute `HIGH_QUALITY` `.m4a` audio via `expo-av` on SOS trigger, computes its `SHA-256` hash (`expo-crypto` + `expo-file-system`), uploads to Cloudinary (`auto/upload`), calls `POST /v1/evidence/finalize`, and dispatches the evidence link via SMS.
 - **Backend Chunked Encryption & Forensics (`src/routes/evidence.ts`, `src/workers/forensicsWorker.ts`):**
   - Idempotent `POST /v1/evidence/chunk` (`200` / `409` retry-safe) and `POST /v1/evidence/finalize` backed by BullMQ (`audio-forensics`).
   - AES-256-GCM chunk decryption with AAD (`${sosId}:${chunkIndex}`), `SHA-256` audio digest computation, multilingual Whisper transcription (`whisper-1` for English/Hindi/Hinglish) with threat keyword extraction (`THREAT_LEXICON`), GPS trail correlation, `pdfkit` report rendering, and 15-minute V4 signed URLs (`GET /v1/evidence/:sosId/urls` protected by `requireIncidentAccess`).
@@ -116,7 +135,8 @@ amira-app-main/
 │   ├── scripts/testCommander.ts        # Automated multi-agent, trace & Socket.io verification
 │   ├── package.json & tsconfig.json
 ├── docs/
-│   └── AGENT_ARCHITECTURE.md           # Mermaid state & sequence diagrams for Commander
+│   ├── AGENT_ARCHITECTURE.md           # Mermaid state & sequence diagrams for Commander
+│   └── AMIRA-Tokenized-Workflow.png    # End-to-end tokenized workflow architecture diagram
 ├── public/
 │   ├── track/index.html                # Dark-mode Guardian Dashboard + Live Agent Trace drawer
 │   ├── favicon.png & 404.html
@@ -134,7 +154,7 @@ amira-app-main/
 | Layer | Technologies (Verified in `package.json`) |
 |---|---|
 | **Mobile App** | React Native `0.81.5`, Expo `~54.0.33`, Expo Router `~6.0.23`, TypeScript `~5.9.2` |
-| **Sensors & Comms** | `expo-location`, `expo-sensors`, `expo-battery`, `expo-sms`, `expo-av`, `expo-speech`, `expo-speech-recognition`, `expo-haptics` |
+| **Sensors & Comms** | `expo-location`, `expo-sensors`, `expo-battery`, `expo-sms`, `expo-av`, `expo-speech`, `expo-speech-recognition`, `expo-haptics`, `expo-crypto`, `expo-file-system`, `socket.io-client` |
 | **Maps & UI** | `react-native-webview` (Leaflet + OSM/CARTO), `react-native-reanimated`, `react-native-gesture-handler`, Nominatim, OSRM, Overpass API |
 | **Backend & Agents** | Node.js, Express `^4.21.2`, TypeScript `^5.7.2`, `zod`, `helmet`, `express-rate-limit` |
 | **State, Queue & Realtime** | `ioredis` `^5.4.2`, `bullmq` `^5.34.0`, `socket.io` `^4.8.1`, `@socket.io/redis-adapter` |
@@ -196,7 +216,7 @@ npm install
 npx expo start
 ```
 
-> **Mobile Build Configuration Note:** The map tab (`app/(tabs)/map.tsx`) renders CartoDB OpenStreetMap tiles (`mapType="none"`), so local Expo development works out of the box. Before building an Android production binary, set your Google Maps SDK key under `expo.android.config.googleMaps.apiKey` in [`app.json`](./app.json) and configure your Cloudinary cloud name in [`utils/backgroundService.ts`](./utils/backgroundService.ts) (if using direct client uploads alongside the backend `/v1/evidence` pipeline).
+> **Mobile Build Configuration Note:** The map tab (`app/(tabs)/map.tsx`) uses an embedded Leaflet WebView with CARTO raster tiles (no Google Maps API key required in Expo Go), and `utils/backgroundService.ts` is configured for `https://amira-backend-ou6t.onrender.com` and Cloudinary audio uploads. For EAS standalone builds, verify your credentials in [`app.json`](./app.json) and [`eas.json`](./eas.json).
 
 ```bash
 eas build --platform android --profile preview
